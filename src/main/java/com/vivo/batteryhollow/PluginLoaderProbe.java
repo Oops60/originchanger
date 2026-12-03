@@ -358,7 +358,7 @@ final class PluginLoaderProbe {
         //   标准磁贴网格开磁贴 hook 时正常（图标都对），故磁贴 hook 无辜；
         //   滑条/媒体 hook hook 的正是特殊 widget 走的 setupContainer/set4x2MixWidget，
         //   把原生设 INVISIBLE 换自绘但自绘未显示 → 盖空白。故先只开磁贴、禁滑条/媒体。
-        final boolean TILE_HOOK_ENABLED = true;    // 磁贴网格 iOS 卡（已验证正常）
+        final boolean TILE_HOOK_ENABLED = false;   // 2026-12-04 暂停：overlay 反而把原生彩色图标改丑，先恢复原状
         final boolean SLIDER_HOOK_ENABLED = false; // 亮度/音量滑条（暂禁：盖空白特殊widget）
         final boolean MEDIA_HOOK_ENABLED = false;  // 媒体卡（暂禁：盖空白特殊widget）
         // 阶段① iOS 风格磁贴网格：hook addContentView 把原生磁贴换成自绘 CcIosTileCardView

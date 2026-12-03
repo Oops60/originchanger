@@ -47,6 +47,10 @@ final class CcIosTileHook {
     private static final java.util.WeakHashMap<View, Boolean> OVERLAID =
             new java.util.WeakHashMap<>();
 
+    /** 自绘卡 → 原生磁贴（reveal 时用来隐藏原生）。 */
+    private static final java.util.WeakHashMap<CcIosTileCardView, View> CARD_TO_NATIVE =
+            new java.util.WeakHashMap<>();
+
     /** 已挂 handleStateChanged 钩子的类（每类只钩一次，覆盖子类重写）。 */
     private static final java.util.Set<Class<?>> STATE_HOOKED =
             java.util.Collections.synchronizedSet(new java.util.HashSet<>());
@@ -74,8 +78,69 @@ final class CcIosTileHook {
         // 2) hook VivoQSTileView.handleStateChanged(QSTile$State)：状态变化同步到自绘卡
         ok += hookHandleStateChanged(xposed, pluginCl, sink) ? 1 : 0;
 
+        // 3) 网格列数：把控制中心硬编码的 4 列改成 2 列大卡（HyperChanger 风格）
+        if (GRID_2_COLUMNS) {
+            hookGridColumns(xposed, pluginCl, sink);
+        }
+
         sink.log(Log.INFO, TAG, "CcIosTileHook installed, hooked=" + ok + "/3");
         mark("installed-" + ok);
+    }
+
+    /** 是否把网格改成 2 列大卡（实验开关，可快速回退）。
+     *  2026-12-04 关闭：用户明确"不是放大问题"，且硬改列数会破坏 TileSlot 绝对定位。 */
+    private static final boolean GRID_2_COLUMNS = false;
+
+    /** hook SpringGridLayoutManager 构造（内部 const/4 p1,0x4 硬编码 4 列）→ 改 2 列。 */
+    private static void hookGridColumns(final XposedInterface xposed,
+                                        final ClassLoader pluginCl, final LogSink sink) {
+        try {
+            Class<?> cls = Class.forName(
+                    "com.vivo.systemuiplugin.systemui.vivoqscenter.mvvm.view.SpringGridLayoutManager",
+                    false, pluginCl);
+            java.lang.reflect.Constructor<?>[] ctors = cls.getDeclaredConstructors();
+            for (final java.lang.reflect.Constructor<?> ctor : ctors) {
+                try {
+                    xposed.hook(ctor).intercept(new XposedInterface.Hooker() {
+                        @Override
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            Object r = chain.proceed();
+                            try {
+                                Object self = chain.getThisObject();
+                                if (self != null) {
+                                    Method sp = findMethod2(self.getClass(), "setSpanCount", int.class);
+                                    if (sp != null) {
+                                        sp.invoke(self, 2);
+                                        sink.log(Log.INFO, TAG, "grid spanCount set to 2 (large cards)");
+                                        mark("grid-2col");
+                                    }
+                                }
+                            } catch (Throwable t) {
+                                Safety.fail("cc-ios-grid", t);
+                            }
+                            return r;
+                        }
+                    });
+                    sink.log(Log.INFO, TAG, "hookGridColumns ok on " + ctor);
+                } catch (Throwable t) {
+                    sink.log(Log.WARN, TAG, "hookGridColumns ctor skip: " + t);
+                }
+            }
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "hookGridColumns skip: " + t);
+        }
+    }
+
+    /** 在类层次里找带参数的方法。 */
+    private static Method findMethod2(Class<?> c, String name, Class<?>... params) {
+        while (c != null) {
+            try {
+                return c.getDeclaredMethod(name, params);
+            } catch (Throwable ignored) {
+            }
+            c = c.getSuperclass();
+        }
+        return null;
     }
 
     private static boolean hookAddContentView(final XposedInterface xposed,
@@ -153,6 +218,7 @@ final class CcIosTileHook {
                                 Object stateArg = chain.getArg(0);
                                 if (stateArg != null) {
                                     applyState(card, stateArg, (Context) card.getContext());
+                                    reveal(card);   // 状态到位 → 显示自绘卡、隐藏原生
                                 }
                             }
                         }
@@ -193,30 +259,23 @@ final class CcIosTileHook {
             }
             diag("step2: state=" + (state != null ? "found" : "NULL"));
 
-            // ⚠ 特殊 widget / 无内容磁贴跳过：
-            // 1) state==null：磁贴状态还没加载，此时 overlay 只会得到一张空白卡（之后状态
-            //    handleStateChanged 也不一定能补上）→ 空白 bug 根源。跳过，走原生。
-            // 2) state 无 icon：连接组卡/媒体/亮度/音量/第三方app磁贴 不是标准开关磁贴，
-            //    有各自渲染 → 跳过，走原生（符合系统、不出 bug）。
-            if (state == null) {
-                diag("skip: state null (not loaded), render native");
-                return;
+            // 特殊 widget 跳过（有各自渲染，磁贴卡无法正确呈现）→ 走原生：
+            //   1) state 无 icon（连接组卡/第三方app磁贴）
+            //   2) label 属于特殊 widget（亮度/音量/媒体播放器/连接中心——它们是滑条/媒体卡/入口，
+            //      不是开关磁贴，套磁贴卡只会得到空白卡）
+            if (state != null) {
+                Object iconObj = readField(state, "icon");
+                if (iconObj == null) {
+                    diag("skip: special widget (no icon in state), render native");
+                    return;
+                }
+                CharSequence lbl = (CharSequence) readField(state, "label");
+                String label = lbl != null ? lbl.toString() : "";
+                if (isSpecialWidgetLabel(label)) {
+                    diag("skip: special widget label=" + label + ", render native");
+                    return;
+                }
             }
-            Object iconObj = readField(state, "icon");
-            if (iconObj == null) {
-                diag("skip: special widget (no icon in state), render native");
-                return;
-            }
-
-            // 尺寸诊断：看容器 vs 原生磁贴实际宽高，定位 MATCH_PARENT 错位根因
-            diag("dims: container=" + container.getWidth() + "x" + container.getHeight()
-                    + " nativeTile=" + nativeTile.getWidth() + "x" + nativeTile.getHeight()
-                    + " containerPad=" + container.getPaddingLeft() + ","
-                    + container.getPaddingTop() + "," + container.getPaddingRight()
-                    + "," + container.getPaddingBottom());
-
-            applyState(card, state, ctx);
-            diag("step2b: applyState done");
 
             // 点击转发：自绘卡 → 原生磁贴 performClick（触发真实 QSTile.toggle）
             card.setListener(new CcIosTileCardView.TileListener() {
@@ -240,10 +299,9 @@ final class CcIosTileHook {
             });
             diag("step3: listener set");
 
-            // 原生磁贴隐藏（仍挂载收状态、仍是 toggle 源），自绘卡填满格子
-            nativeTile.setVisibility(View.INVISIBLE);
-            OVERLAID.put(nativeTile, Boolean.TRUE); // 标记已处理（不用 setTag，避开陷阱）
-            diag("step4: native hidden");
+            // 卡默认隐藏、原生保持可见 → 无空白窗口。状态就绪后再 reveal 换掉原生。
+            card.setVisibility(View.INVISIBLE);
+            OVERLAID.put(nativeTile, Boolean.TRUE);
 
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -252,11 +310,21 @@ final class CcIosTileHook {
             diag("step5: card added to container");
 
             MIRROR.put(nativeTile, card);
+            CARD_TO_NATIVE.put(card, nativeTile);
             // 按运行时具体类懒注册 handleStateChanged 钩子（覆盖子类重写，确保状态同步）
             ensureStateHook(nativeTile.getClass());
-            sink.log(Log.INFO, TAG, "overlay applied on " + nativeTile.getClass().getName());
+
+            // 状态已就绪 → 立即填充并 reveal
+            if (state != null) {
+                applyState(card, state, ctx);
+                reveal(card);
+                diag("step6: overlay COMPLETE (state ready)");
+            } else {
+                diag("step6: overlay PENDING (state null, waiting handleStateChanged)");
+            }
+            sink.log(Log.INFO, TAG, "overlay applied on " + nativeTile.getClass().getName()
+                    + ", stateReady=" + (state != null));
             mark("overlay");
-            diag("step6: overlay COMPLETE");
         } catch (Throwable t) {
             diag("EXCEPTION in overlayIosCard: " + t);
             Safety.fail("cc-ios-overlay", t);
@@ -302,6 +370,7 @@ final class CcIosTileHook {
                                 Object stateArg = chain.getArg(0);
                                 if (stateArg != null) {
                                     applyState(card, stateArg, card.getContext());
+                                    reveal(card);   // 状态到位 → 显示自绘卡、隐藏原生
                                 }
                             }
                         }
@@ -344,6 +413,27 @@ final class CcIosTileHook {
             c = c.getSuperclass();
         }
         return null;
+    }
+
+    /** 特殊 widget 的 label（亮度/音量/媒体/连接中心等），它们不该套磁贴卡。 */
+    private static boolean isSpecialWidgetLabel(String label) {
+        if (label == null || label.isEmpty()) return false;
+        return label.equals("亮度") || label.equals("音量")
+                || label.equals("媒体播放器") || label.equals("连接中心")
+                || label.equals("设备中心") || label.equals("播放器");
+    }
+
+    /** 状态就绪后 reveal：显示自绘卡、隐藏原生磁贴（无空白窗口的关键）。 */
+    private static void reveal(CcIosTileCardView card) {
+        if (card == null) return;
+        View nativeTile = CARD_TO_NATIVE.get(card);
+        if (nativeTile != null) {
+            nativeTile.setVisibility(View.INVISIBLE);   // 原生仍挂载收状态/响应点击，仅不可见
+        }
+        if (card.getVisibility() != View.VISIBLE) {
+            card.setVisibility(View.VISIBLE);
+        }
+        diag("reveal: card visible, native hidden");
     }
 
     /** 从 QSTile$State 提取 label/secondaryLabel/icon/state 灌进自绘卡。图标多路取。 */
