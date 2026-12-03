@@ -78,6 +78,16 @@ final class CcClassicStyler {
 
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final LogSink sink) {
+        // 已停用：之前给磁贴叠了一层玻璃卡背景（setBackground + InsetDrawable），
+        // 属于在原生控制中心上"叠一层"，违背就地改造原则。磁贴回归系统原生外观，
+        // 本类不再挂钩子、不改颜色、不加层。
+        sink.log(Log.INFO, TAG, "CcClassicStyler DISABLED (去叠层，磁贴回归原生)");
+        return;
+    }
+
+    @SuppressWarnings("unused")
+    private static void install_disabled(final XposedInterface xposed, final ClassLoader pluginCl,
+                        final LogSink sink) {
         if (xposed == null || pluginCl == null) return;
         try {
             final Class<?> base = Class.forName(CLS_BASE, false, pluginCl);

@@ -67,6 +67,15 @@ final class CcSliderStyler {
 
     static void install(final XposedInterface xposed, final ClassLoader cl,
                         final LogSink sink) {
+        // 已停用：强制改滑条颜色（蓝填充）违背"不动颜色"要求，且属多余叠层。
+        // 音量/亮度条回到系统原生配色，本类不再挂钩子。
+        sink.log(Log.INFO, TAG, "CcSliderStyler DISABLED (颜色回归系统，去叠层)");
+        return;
+    }
+
+    @SuppressWarnings("unused")
+    private static void install_disabled(final XposedInterface xposed, final ClassLoader cl,
+                        final LogSink sink) {
         if (xposed == null || cl == null) return;
 
         // 1) 强制胶囊双色：系统每次 updateColor(fill, track) 都被改写成 HyperChanger 色
