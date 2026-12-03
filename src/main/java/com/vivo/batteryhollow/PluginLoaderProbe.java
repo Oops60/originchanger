@@ -311,6 +311,20 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcClassicStyler install failed: " + t);
         }
+        // HyperChanger 亮度/音量滑条胶囊样式：插件 loader 就绪即装
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcSliderStyler.install(api, cl, new CcSliderStyler.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcSliderStyler install failed: " + t);
+        }
     }
 
     private static boolean canLoad(ClassLoader cl, String name) {

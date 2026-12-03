@@ -1,4 +1,4 @@
-# 部署 OriginChanger 到 iQOO15（USB serial: 10AFA72R0F0039J）
+# 部署 OriginChanger 到 iQOO15（自动识别设备：USB serial 或无线 adb 均可）
 #
 # ⚠ 关键坑（2026-12-03 实证）：pm install -r 后 APK 路径变化，
 #   LSPosed DB 的 modules.apk_path 不会自动更新，daemon 仍按旧路径
@@ -7,13 +7,21 @@
 #
 # 用法：powershell -File deploy_elegant.ps1
 $ErrorActionPreference = 'Stop'
-$s   = "10AFA72R0F0039J"
 $apk = "D:\rom\lspbuild2\out\BatteryHollow.apk"
 $DB  = "/data/adb/lspd/config/modules_config.db"
 
-if (-not (adb devices | Select-String $s)) {
-    throw "设备 $s 未连接！请重新插上 iQOO15 的 USB（允许调试）后重试。"
+# 动态识别 iQOO15：遍历所有在线设备，取 model=V2505A/PD2505 的那个（排除 K20/raphael）
+$s = $null
+$devLines = adb devices | Select-Object -Skip 1 | Where-Object { $_ -match "\S+\s+device\s*$" }
+foreach ($line in $devLines) {
+    $dev = ($line -split "\s+")[0]
+    $model = (adb -s $dev shell getprop ro.product.model 2>$null | Out-String).Trim()
+    if ($model -match "V2505|PD2505") { $s = $dev; break }
 }
+if (-not $s) {
+    throw "未找到 iQOO15（model V2505A/PD2505）！请用 USB 或无线 adb 连接后重试。"
+}
+Write-Host "目标设备: $s"
 
 Write-Host "=== 1) push APK ==="
 adb -s $s push $apk /data/local/tmp/originchanger.apk
