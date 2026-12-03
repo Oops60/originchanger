@@ -70,6 +70,20 @@ final class CcIosTileHook {
         sXposed = xposed;
         int ok = 0;
 
+        // 「排版移植」独立于 overlay：始终按开关安装
+        if (TILE_SPAN_2) {
+            hookTileSpan2(xposed, pluginCl, sink);
+        }
+        if (GRID_2_COLUMNS) {
+            hookGridColumns(xposed, pluginCl, sink);
+        }
+
+        // 「自绘 overlay」受开关控制（会替换原生内容，暂停中）
+        if (!OVERLAY_ENABLED) {
+            sink.log(Log.INFO, TAG, "CcIosTileHook: overlay disabled, layout hooks only");
+            return;
+        }
+
         // 1) hook GridItemContainer.addContentView$default（静态合成版，实际调用点用的它）
         ok += hookAddContentView(xposed, pluginCl, sink, true) ? 1 : 0;
         // 1b) 同时 hook 实例重载 addContentView(View,II[I)，两条路都覆盖
@@ -78,13 +92,85 @@ final class CcIosTileHook {
         // 2) hook VivoQSTileView.handleStateChanged(QSTile$State)：状态变化同步到自绘卡
         ok += hookHandleStateChanged(xposed, pluginCl, sink) ? 1 : 0;
 
-        // 3) 网格列数：把控制中心硬编码的 4 列改成 2 列大卡（HyperChanger 风格）
-        if (GRID_2_COLUMNS) {
-            hookGridColumns(xposed, pluginCl, sink);
-        }
-
         sink.log(Log.INFO, TAG, "CcIosTileHook installed, hooked=" + ok + "/3");
         mark("installed-" + ok);
+    }
+
+    /** 自绘 overlay 总开关（替换原生磁贴内容）。2026-12-04 暂停：会破坏原生彩色图标。 */
+    private static final boolean OVERLAY_ENABLED = false;
+
+    /** 排版移植开关：磁贴项 spanSize=2 → 4 列变 2 列大卡（HyperChanger 排版）。
+     *  ⚠ 2026-12-04 实测无效：vivo 用 TileSlot(row,column) 绝对定位，忽略 spanSize。已关。 */
+    private static final boolean TILE_SPAN_2 = false;
+
+    /**
+     * 给每个磁贴项设 spanSize=2（不改 GridLayoutManager 的 spanCount，避免破坏 TileSlot 定位）。
+     * 反射调用 LayoutParams.setSpanSize(int)，兼容 GridLayoutManager.LayoutParams。
+     */
+    private static void hookTileSpan2(final XposedInterface xposed,
+                                      final ClassLoader pluginCl, final LogSink sink) {
+        try {
+            Class<?> container = Class.forName(CLS_GRID_ITEM_CONTAINER, false, pluginCl);
+            Method m = container.getDeclaredMethod("addContentView$default",
+                    container, View.class, int.class, int.class, int[].class,
+                    int.class, Object.class);
+            xposed.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object r = chain.proceed();
+                    try {
+                        Object self = chain.getThisObject();
+                        // synthetic 版 this 为 null，用 arg0
+                        Object target = self != null ? self : chain.getArg(0);
+                        if (target instanceof View) {
+                            applySpan2((View) target, sink);
+                        }
+                    } catch (Throwable t) {
+                        Safety.fail("cc-ios-span", t);
+                    }
+                    return r;
+                }
+            });
+            sink.log(Log.INFO, TAG, "hookTileSpan2 installed");
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "hookTileSpan2 skip: " + t);
+        }
+    }
+
+    /** 反射把 GridLayoutManager.LayoutParams.spanSize 设为 2。 */
+    private static void applySpan2(View itemView, LogSink sink) {
+        try {
+            ViewGroup.LayoutParams lp = itemView.getLayoutParams();
+            if (lp == null) return;
+            // 优先调用 setSpanSize(int)
+            Method m = findMethod2(lp.getClass(), "setSpanSize", int.class);
+            if (m != null) {
+                m.invoke(lp, 2);
+                itemView.setLayoutParams(lp);
+                return;
+            }
+            // 退化为直接改字段
+            Field f = findField2(lp.getClass(), "spanSize");
+            if (f == null) f = findField2(lp.getClass(), "mSpanSize");
+            if (f != null) {
+                f.setAccessible(true);
+                f.setInt(lp, 2);
+                itemView.setLayoutParams(lp);
+            }
+        } catch (Throwable t) {
+            Safety.fail("cc-ios-span-apply", t);
+        }
+    }
+
+    private static Field findField2(Class<?> c, String name) {
+        while (c != null) {
+            try {
+                return c.getDeclaredField(name);
+            } catch (Throwable ignored) {
+            }
+            c = c.getSuperclass();
+        }
+        return null;
     }
 
     /** 是否把网格改成 2 列大卡（实验开关，可快速回退）。
