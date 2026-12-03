@@ -182,7 +182,7 @@ final class CcClassicStyler {
             int sig = (state * 31 + (dark ? 1 : 0));
             Integer old = SIG_MAP.get(tile);
             if (old != null && old == sig) {
-                hideInnerGlass(tile);
+                restyleInnerGlass(tile);
                 mark("styled-cached:" + tile.getClass().getSimpleName());
                 return;
             }
@@ -203,7 +203,7 @@ final class CcClassicStyler {
             tile.setBackground(new InsetDrawable(g, in, in, in, in + 1));
             mark("styled-setbg:" + tile.getClass().getSimpleName()); // 诊断：背景已设
 
-            hideInnerGlass(tile);
+            restyleInnerGlass(tile);
 
             // 标签配色（激活白 / 未激活默认）
             Object label = getField(tile, "labelView");
@@ -220,8 +220,13 @@ final class CcClassicStyler {
         }
     }
 
-    /** 隐藏内层方块玻璃：clearGlass/clearBlurBg + GONE（避免方块玻璃叠在卡片里） */
-    private static void hideInnerGlass(View tile) {
+    /**
+     * 就地改原生玻璃样式（不隐藏、不移除）：
+     * clearGlass/clearBlurBg 清掉原玻璃色（让方块玻璃透明化），但保留 View 本身
+     * 在布局里（不设 GONE）。遵循「像 HyperChanger 作用 HyperOS 一样就地改，
+     * 不覆盖/不隐藏/不替换」的原则。
+     */
+    private static void restyleInnerGlass(View tile) {
         try {
             Object bg = getField(tile, "bgView");
             if (!(bg instanceof View)) return;
@@ -236,9 +241,9 @@ final class CcClassicStyler {
                 m.invoke(v);
             } catch (Throwable ignored) {
             }
-            if (v.getVisibility() != View.GONE) v.setVisibility(View.GONE);
+            // 注意：不再 setVisibility(GONE)——那会隐藏原生元素，违背就地改造原则
         } catch (Throwable t) {
-            Safety.fail("cc-hideglass", t);
+            Safety.fail("cc-restyleglass", t);
         }
     }
 
