@@ -79,6 +79,32 @@ public class CcIosTileCardView extends View {
         });
     }
 
+    /**
+     * 玻璃高光渐变（iOS 玻璃卡标志性光泽）：顶部一条由白到透明的竖向渐变，
+     * 纯绘制、不改色、不叠层（在本 view 自身 onDraw 里画），符合硬规则。
+     */
+    private void drawGlassHighlight(Canvas canvas, float radius) {
+        int w = getWidth();
+        int h = getHeight();
+        int top = android.graphics.Color.argb(0x2E, 0xFF, 0xFF, 0xFF);
+        int mid = android.graphics.Color.argb(0x00, 0xFF, 0xFF, 0xFF);
+        android.graphics.LinearGradient lg = new android.graphics.LinearGradient(
+                0, 0, 0, h * 0.5f, top, mid, android.graphics.Shader.TileMode.CLAMP);
+        Paint hl = new Paint(Paint.ANTI_ALIAS_FLAG);
+        hl.setShader(lg);
+        RectF clip = new RectF(0, 0, w, h);
+        int save = canvas.save();
+        try {
+            // 用圆角矩形路径裁剪，避免高光溢出圆角
+            android.graphics.Path p = new android.graphics.Path();
+            p.addRoundRect(clip, radius, radius, android.graphics.Path.Direction.CW);
+            canvas.clipPath(p);
+            canvas.drawRect(clip, hl);
+        } finally {
+            canvas.restoreToCount(save);
+        }
+    }
+
     private float dp(float v) {
         return v * mDensity;
     }
@@ -118,11 +144,12 @@ public class CcIosTileCardView extends View {
         float pad = dp(DP_PADDING);
         float radius = dp(DP_CARD_RADIUS);
 
-        // 1. 整卡圆角背景 + 细描边
+        // 1. 整卡圆角背景 + 细描边 + 顶部玻璃高光
         mCardRect.set(0, 0, w, h);
         mCardPaint.setStyle(Paint.Style.FILL);
         mCardPaint.setColor(mActive ? COLOR_CARD_ACTIVE : COLOR_CARD_INACTIVE);
         canvas.drawRoundRect(mCardRect, radius, radius, mCardPaint);
+        drawGlassHighlight(canvas, radius);
         mStrokePaint.setColor(COLOR_CARD_STROKE);
         canvas.drawRoundRect(mCardRect, radius, radius, mStrokePaint);
 
