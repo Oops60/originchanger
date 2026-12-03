@@ -51,6 +51,15 @@ final class CcScaleEnlarger {
 
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final LogSink sink) {
+        // 已停用：旧缩放（TileSizeEnum tile-size*=1.12）导致磁贴错位，且与新的 iOS 自绘
+        // 磁贴方案（CcIosTileHook）冲突。组件放大交由 iOS 自绘卡按需处理，不再整体缩放。
+        sink.log(Log.INFO, TAG, "CcScaleEnlarger DISABLED (旧缩放错位，与 iOS 自绘卡冲突，已停用)");
+        return;
+    }
+
+    @SuppressWarnings("unused")
+    private static void install_disabled(final XposedInterface xposed, final ClassLoader pluginCl,
+                        final LogSink sink) {
         if (xposed == null || pluginCl == null) return;
         try {
             final Class<?> enumCls = Class.forName(CLS_TILE_SIZE_ENUM, false, pluginCl);

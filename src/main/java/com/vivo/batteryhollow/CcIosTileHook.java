@@ -39,9 +39,20 @@ final class CcIosTileHook {
     private static final String CLS_VIVO_QS_TILE_VIEW =
             "com.vivo.systemuiplugin.systemui.qs.VivoQSTileView";
 
-    /** nativeTile(原生磁贴) → 自绘卡片 的映射，用于 handleStateChanged 同步。 */
+    /** nativeTile(原生磁贴) → 自绘卡片 的映射，用于 handleStateChanged 同步 + 防重复。 */
     private static final java.util.WeakHashMap<View, CcIosTileCardView> MIRROR =
             new java.util.WeakHashMap<>();
+
+    /** 已 overlay 过的原生磁贴（防重复，替代 getTag——原生 view 自己用 setTag 存数据会冲突）。 */
+    private static final java.util.WeakHashMap<View, Boolean> OVERLAID =
+            new java.util.WeakHashMap<>();
+
+    /** 已挂 handleStateChanged 钩子的类（每类只钩一次，覆盖子类重写）。 */
+    private static final java.util.Set<Class<?>> STATE_HOOKED =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    /** 保存 xposed 引用，供 overlay 时按运行时类懒注册状态钩子。 */
+    private static volatile XposedInterface sXposed;
 
     interface LogSink {
         void log(int priority, String tag, String msg);
@@ -52,6 +63,7 @@ final class CcIosTileHook {
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final LogSink sink) {
         if (xposed == null || pluginCl == null) return;
+        sXposed = xposed;
         int ok = 0;
 
         // 1) hook GridItemContainer.addContentView$default（静态合成版，实际调用点用的它）
@@ -83,10 +95,15 @@ final class CcIosTileHook {
             xposed.hook(m).intercept(new XposedInterface.Hooker() {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    mark("addcontent-fired");
                     Object r = chain.proceed();   // 原生磁贴先正常挂进格子壳
                     try {
                         Object self = chain.getThisObject(); // GridItemContainer
                         View nativeTile = findNativeTileArg(chain, synthetic);
+                        sink.log(Log.INFO, TAG, "addContentView fired, synthetic=" + synthetic
+                                + ", self=" + (self != null ? self.getClass().getName() : "null")
+                                + ", nativeTile=" + (nativeTile != null
+                                    ? nativeTile.getClass().getName() : "null"));
                         if (self instanceof ViewGroup && nativeTile != null) {
                             overlayIosCard((ViewGroup) self, nativeTile, sink);
                         }
@@ -158,15 +175,26 @@ final class CcIosTileHook {
      */
     private static void overlayIosCard(final ViewGroup container, final View nativeTile,
                                        final LogSink sink) {
-        if (nativeTile.getTag() != null) return; // 已处理过（防重复叠）
+        diag("overlayIosCard enter: container=" + container.getClass().getName()
+                + " nativeTile=" + nativeTile.getClass().getName());
+        if (OVERLAID.containsKey(nativeTile)) {
+            diag("skip: already overlaid");
+            return;
+        }
         try {
             Context ctx = nativeTile.getContext();
             final CcIosTileCardView card = new CcIosTileCardView(ctx);
+            diag("step1: card created");
 
-            // 用原生磁贴当前状态初始化自绘卡
+            // 用原生磁贴当前状态初始化自绘卡（多路取：mQSTileState → tile.getState()）
             Object state = readField(nativeTile, "mQSTileState");
+            if (state == null) {
+                state = readStateViaTile(nativeTile);
+            }
+            diag("step2: state=" + (state != null ? "found" : "NULL"));
             if (state != null) {
                 applyState(card, state, ctx);
+                diag("step2b: applyState done");
             }
 
             // 点击转发：自绘卡 → 原生磁贴 performClick（触发真实 QSTile.toggle）
@@ -189,23 +217,115 @@ final class CcIosTileHook {
                     }
                 }
             });
+            diag("step3: listener set");
 
             // 原生磁贴隐藏（仍挂载收状态、仍是 toggle 源），自绘卡填满格子
             nativeTile.setVisibility(View.INVISIBLE);
-            nativeTile.setTag(card); // 标记已处理 + 防重复
+            OVERLAID.put(nativeTile, Boolean.TRUE); // 标记已处理（不用 setTag，避开陷阱）
+            diag("step4: native hidden");
 
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT);
             container.addView(card, lp);
+            diag("step5: card added to container");
+
             MIRROR.put(nativeTile, card);
+            // 按运行时具体类懒注册 handleStateChanged 钩子（覆盖子类重写，确保状态同步）
+            ensureStateHook(nativeTile.getClass());
+            sink.log(Log.INFO, TAG, "overlay applied on " + nativeTile.getClass().getName());
             mark("overlay");
+            diag("step6: overlay COMPLETE");
         } catch (Throwable t) {
+            diag("EXCEPTION in overlayIosCard: " + t);
             Safety.fail("cc-ios-overlay", t);
         }
     }
 
-    /** 从 QSTile$State 提取 label/secondaryLabel/icon/state 灌进自绘卡。 */
+    /** 文件诊断：写 /data/user_de/0/.../batteryhollow/cciostile.diag.log（不依赖 logcat，不丢）。 */
+    private static void diag(String msg) {
+        java.io.FileWriter w = null;
+        try {
+            java.io.File dir = new java.io.File(
+                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+            if (!dir.exists()) dir.mkdirs();
+            w = new java.io.FileWriter(new java.io.File(dir, "cciostile.diag.log"), true);
+            w.write(System.currentTimeMillis() + " " + msg + "\n");
+        } catch (Throwable ignored) {
+        } finally {
+            if (w != null) try { w.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** 按运行时具体类懒注册 handleStateChanged 钩子（每类一次，覆盖子类重写，确保状态同步）。 */
+    private static void ensureStateHook(final Class<?> runtimeCls) {
+        if (runtimeCls == null || STATE_HOOKED.contains(runtimeCls)) return;
+        final XposedInterface api = sXposed;
+        if (api == null) return;
+        STATE_HOOKED.add(runtimeCls);
+        try {
+            Class<?> stateCls = Class.forName(
+                    "com.android.systemui.plugins.qs.QSTile$State", false,
+                    runtimeCls.getClassLoader());
+            Method m = findMethod(runtimeCls, "handleStateChanged");
+            if (m == null || m.getParameterCount() != 1) return;
+            api.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object r = chain.proceed();
+                    try {
+                        Object self = chain.getThisObject();
+                        if (self instanceof View) {
+                            CcIosTileCardView card = MIRROR.get((View) self);
+                            if (card != null) {
+                                Object stateArg = chain.getArg(0);
+                                if (stateArg != null) {
+                                    applyState(card, stateArg, card.getContext());
+                                }
+                            }
+                        }
+                    } catch (Throwable t) {
+                        Safety.fail("cc-ios-state", t);
+                    }
+                    return r;
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 回退：从 nativeTile 关联的 tile 取状态（tileView 无 mQSTileState 时用）。 */
+    private static Object readStateViaTile(View nativeTile) {
+        // VivoQSTileView 可能有 getTile()/getQSTile()，tile 再 getState()
+        for (String mn : new String[]{"getQSTile", "getTile"}) {
+            try {
+                Method m = findMethod(nativeTile.getClass(), mn);
+                if (m == null) continue;
+                Object tile = m.invoke(nativeTile);
+                if (tile == null) continue;
+                Method gs = findMethod(tile.getClass(), "getState");
+                if (gs != null) {
+                    Object st = gs.invoke(tile);
+                    if (st != null) return st;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Method findMethod(Class<?> c, String name) {
+        while (c != null) {
+            try {
+                return c.getDeclaredMethod(name);
+            } catch (Throwable ignored) {
+            }
+            c = c.getSuperclass();
+        }
+        return null;
+    }
+
+    /** 从 QSTile$State 提取 label/secondaryLabel/icon/state 灌进自绘卡。图标多路取。 */
     private static void applyState(CcIosTileCardView card, Object state, Context ctx) {
         try {
             CharSequence label = (CharSequence) readField(state, "label");
@@ -214,18 +334,44 @@ final class CcIosTileHook {
             Object stateVal = readField(state, "state");
             boolean active = (stateVal instanceof Integer) && ((Integer) stateVal) >= 2;
 
-            Drawable icon = null;
-            if (iconObj != null) {
-                try {
-                    Method gd = iconObj.getClass().getMethod("getDrawable", Context.class);
-                    icon = (Drawable) gd.invoke(iconObj, ctx);
-                } catch (Throwable ignored) {
-                }
-            }
+            Drawable icon = extractIcon(iconObj, ctx);
             card.setTile(label, secondary, icon, active);
         } catch (Throwable t) {
             Safety.fail("cc-ios-applystate", t);
         }
+    }
+
+    /** 图标多路取：getDrawable(Context) → getDrawable() → 无参 drawable getter。 */
+    private static Drawable extractIcon(Object iconObj, Context ctx) {
+        if (iconObj == null) return null;
+        // 路1: getDrawable(Context)
+        try {
+            Method m = iconObj.getClass().getMethod("getDrawable", Context.class);
+            Object d = m.invoke(iconObj, ctx);
+            if (d instanceof Drawable) return (Drawable) d;
+        } catch (Throwable ignored) {
+        }
+        // 路2: getDrawable() 无参
+        try {
+            Method m = findMethod(iconObj.getClass(), "getDrawable");
+            if (m != null) {
+                Object d = m.invoke(iconObj);
+                if (d instanceof Drawable) return (Drawable) d;
+            }
+        } catch (Throwable ignored) {
+        }
+        // 路3: 任意返回 Drawable 的无参 getter（getDrawable* / icon）
+        for (Method m : iconObj.getClass().getMethods()) {
+            if (m.getParameterCount() == 0
+                    && Drawable.class.isAssignableFrom(m.getReturnType())) {
+                try {
+                    Object d = m.invoke(iconObj);
+                    if (d instanceof Drawable) return (Drawable) d;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return null;
     }
 
     private static Object readField(Object obj, String name) {
