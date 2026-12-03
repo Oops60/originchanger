@@ -48,7 +48,7 @@ final class QsGlassStyler {
             "com.vivo.systemui.statusbar.panel.background.VivoDynamicBlurBg";
 
     /** 面板玻璃增强系数（对返回值数组整体放大；1 = 系统原样） */
-    private static final float PANEL_BLUR_GAIN = 3.0f;
+    private static final float PANEL_BLUR_GAIN = 1.35f;
 
     /** P0-1 开关（可随时关掉回退系统原样，重装后生效） */
     private static final boolean PANEL_GLASS_ENABLED = true;
@@ -84,9 +84,9 @@ final class QsGlassStyler {
     /**
      * 临时诊断开关：把磁贴材质推到极端（不透明红卡+零模糊+零饱和），
      * 用来一锤定音判断「改的字段是否真的被渲染消费」。
-     * 验证完必须改回 false！true 时视觉效果是丑的。
+     * ⚠ 已通过红像素实测验证消费链生效（2026-12-03），现回退为 false。
      */
-    private static final boolean TEST_EXTREME_TILE = true;
+    private static final boolean TEST_EXTREME_TILE = false;
 
     private QsGlassStyler() {}
 
