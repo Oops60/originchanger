@@ -382,6 +382,21 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcIosSliderHook install failed: " + t);
         }
+        // 阶段② iOS 风格媒体播放卡：hook VivoQs4x2MixWidgetController.set4x2MixWidget 换自绘 CcIosMediaCardView
+        // （数据用标准 MediaSessionManager，独立于跨进程 musicwidgetmix AIDL）
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcIosMediaHook.install(api, cl, new CcIosMediaHook.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcIosMediaHook install failed: " + t);
+        }
     }
 
     private static boolean canLoad(ClassLoader cl, String name) {
