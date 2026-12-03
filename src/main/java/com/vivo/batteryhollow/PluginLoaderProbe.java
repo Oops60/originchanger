@@ -368,6 +368,20 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcIosTileHook install failed: " + t);
         }
+        // 阶段③ iOS 风格亮度/音量滑条：hook EditableBridgeContainer.setupContainer 换自绘 CcIosSliderView
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcIosSliderHook.install(api, cl, new CcIosSliderHook.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcIosSliderHook install failed: " + t);
+        }
     }
 
     private static boolean canLoad(ClassLoader cl, String name) {
