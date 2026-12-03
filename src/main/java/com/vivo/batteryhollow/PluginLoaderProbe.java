@@ -297,6 +297,20 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "Grid4 install failed: " + t);
         }
+        // HyperChanger 磁贴玻璃卡片样式（GLASS_CARD）：插件 loader 就绪即装
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcClassicStyler.install(api, cl, new CcClassicStyler.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcClassicStyler install failed: " + t);
+        }
     }
 
     private static boolean canLoad(ClassLoader cl, String name) {
