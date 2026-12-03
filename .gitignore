@@ -1,0 +1,28 @@
+# 构建产物
+build/
+out/
+*.apk
+*.idsig
+
+# 备份 / 日志 / 临时
+backups/
+*.log
+*_log.txt
+build_state.txt
+deploy.log
+bh_verbose.log
+build_log.txt
+deploy-*.txt
+*.txt
+
+# 图片 / 原型（不入库）
+*.png
+*.svg
+
+# 设备状态快照
+device_state.txt
+proc_recheck.txt
+status-*.txt
+usb_check.txt
+adb_recheck.txt
+tmpdir.txt

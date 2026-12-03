@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OriginChanger</string>
+    <string name="xposed_description">合并模块（正式名 OriginChanger）：HyperChanger 控制中心适配（面板玻璃 + 磁贴玻璃 + 消费链调参）、状态栏镂空电池数字、网络卡片四宫格/去横线与媒体卡片（原 qscard 能力已并入）。</string>
+    <string name="repair_label">OriginChanger · 自愈</string>
+</resources>

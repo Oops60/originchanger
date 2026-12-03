@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.vivo.batteryhollow">
+
+    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="36" />
+
+    <!-- 自愈需要开机 / 覆盖安装后自动触发；普通权限，无需动态申请 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <application
+        android:label="@string/app_name"
+        android:description="@string/xposed_description"
+        android:hasCode="true">
+        <!-- 无 USB 时的自愈入口：打开即自动跑，普通 Activity，不依赖框架注入 -->
+        <activity
+            android:name=".RepairActivity"
+            android:exported="true"
+            android:label="@string/repair_label"
+            android:theme="@android:style/Theme.DeviceDefault">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 开机 / 覆盖安装 / 软重启后的验证闹钟；全部走 goAsync，不阻塞主线程 -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="com.vivo.batteryhollow.SELFHEAL_VERIFY" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

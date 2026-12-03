@@ -1,0 +1,4 @@
+minApiVersion=101
+targetApiVersion=102
+staticScope=false
+description=OriginChanger: HyperChanger 控制中心适配 (面板/磁贴玻璃 + 消费链) + 镂空电池 + 网络卡片(原 qscard 已并入)
