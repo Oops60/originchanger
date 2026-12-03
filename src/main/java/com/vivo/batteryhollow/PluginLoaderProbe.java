@@ -353,6 +353,21 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcScaleEnlarger install failed: " + t);
         }
+        // 阶段① iOS 风格磁贴网格：hook addContentView 把原生磁贴换成自绘 CcIosTileCardView
+        // （保留原生磁贴模型+交互，只换渲染外壳；原生隐藏非双渲染，符合"作用在原生控制中心"）
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcIosTileHook.install(api, cl, new CcIosTileHook.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcIosTileHook install failed: " + t);
+        }
     }
 
     private static boolean canLoad(ClassLoader cl, String name) {
