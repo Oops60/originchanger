@@ -98,7 +98,12 @@ final class CcSliderStyler {
                         Object self = chain.getThisObject();
                         Context ctx = (self instanceof View) ? ((View) self).getContext() : null;
                         int track = (ctx != null && isDarkMode(ctx)) ? TRACK_DARK : TRACK_LIGHT;
-                        return chain.proceed(new Object[]{FILL, track});
+                        Object r = chain.proceed(new Object[]{FILL, track});
+                        // 顺带补厚度：updateColor 在 inflate + 每次 themes/系统回调都触发，
+                        // 比 onFinishInflate（仅首次 inflate，亮度条会早于 hook 安装而漏）
+                        // 可靠。从 seekbar 上溯到滑条容器按类名设对应厚度。
+                        if (self instanceof View) applyCapsuleThickness((View) self);
+                        return r;
                     } catch (Throwable t) {
                         Safety.fail("cc-slider-color", t);
                         return chain.proceed();
@@ -119,7 +124,10 @@ final class CcSliderStyler {
                                    final LogSink sink, final String kind) {
         try {
             final Class<?> cls = Class.forName(clsName, false, cl);
-            final Method m = cls.getDeclaredMethod("onFinishInflate");
+            // 用 getMethod 而非 getDeclaredMethod：亮度条实际 inflate 的
+            // VivoMergeQsBrightnessSlider 不 override onFinishInflate（继承自基类
+            // VivoQsBrightnessSlider），getDeclaredMethod 会 NoSuchMethodException 漏设高度。
+            final Method m = cls.getMethod("onFinishInflate");
             xposed.hook(m).intercept(new XposedInterface.Hooker() {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
@@ -157,6 +165,41 @@ final class CcSliderStyler {
         } catch (Throwable t) {
             Safety.fail("cc-slider-height-" + kind, t);
             mark("fail-height-" + kind + ":" + t.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * 从 seekbar 上溯到滑条容器，按容器类名设对应厚度。
+     * updateColor 每次主题/系统回调都触发，比 onFinishInflate 可靠（后者仅首次 inflate，
+     * 亮度条 inflate 早于 hook 安装会漏）。幂等：高度已对就不动。
+     */
+    private static void applyCapsuleThickness(View seekbar) {
+        try {
+            Context ctx = seekbar.getContext();
+            if (ctx == null) return;
+            ViewGroup p = seekbar.getParent() instanceof ViewGroup
+                    ? (ViewGroup) seekbar.getParent() : null;
+            if (p == null) return;
+            String cn = p.getClass().getName();
+            int hdp;
+            String kind;
+            if (cn.contains("BrightnessSlider")) {
+                hdp = BRIGHT_HEIGHT_DP; kind = "bright";
+            } else if (cn.contains("VolumeSlider")) {
+                hdp = VOLUME_HEIGHT_DP; kind = "volume";
+            } else {
+                return;
+            }
+            ViewGroup.LayoutParams lp = p.getLayoutParams();
+            if (lp == null) return;
+            int h = dp(ctx, hdp);
+            if (lp.height != h) {
+                lp.height = h;
+                p.setLayoutParams(lp);
+                mark("height2-" + kind);
+            }
+        } catch (Throwable t) {
+            Safety.fail("cc-slider-thick", t);
         }
     }
 
