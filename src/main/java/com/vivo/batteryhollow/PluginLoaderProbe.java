@@ -325,6 +325,34 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcSliderStyler install failed: " + t);
         }
+        // 控制中心磁贴圆形化：就地调用系统 setIsCircle，不改全局/颜色/叠层
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcTileRoundness.install(api, cl, new CcTileRoundness.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcTileRoundness install failed: " + t);
+        }
+        // 控制中心组件合理放大：hook 系统 QsUtils.getFixedDimensionPixelSize 等比放大
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcScaleEnlarger.install(api, cl, new CcScaleEnlarger.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcScaleEnlarger install failed: " + t);
+        }
     }
 
     private static boolean canLoad(ClassLoader cl, String name) {
