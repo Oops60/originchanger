@@ -58,7 +58,15 @@ final class IconSpacing {
      * 我们自己的 drawable 内左移信号条实现，完全不碰 vivo 布局。
      * iOS 参考（IMG_20261103_233552.jpg 归一化 2.20% 屏宽）= 31.7px。
      */
-    private static final float EXTRA_ICON_DP = 0.75f;
+    /**
+     * ⚠ 2026-12-03 改为 0（符合系统、不出 bug）。
+     * 用户反馈状态栏信号↔WiFi 间距过大、不符合原生系统。原值 0.75dp 是为模拟
+     * iOS 间距审美故意加的，但导致间距漂移（历史记录：调大曾漂到 57/107px 且
+     * 信号条被裁）。归零 = 状态栏图标回到 vivo 原生 3dp 间距，完全符合系统、
+     * 绝不变形。图标↔图标间距交由原生 StatusIconContainer 自己排，本模块不再干预。
+     * iOS 那种间距若以后要，应走 StackedBarsDrawable.BARS_DX（自绘内左移），不碰布局。
+     */
+    private static final float EXTRA_ICON_DP = 0f;
 
     private static volatile long sIconReadAt = 0L;
     private static volatile float sIconExtra = -1f;   // -1 = 未覆盖
@@ -100,7 +108,13 @@ final class IconSpacing {
      * 视觉上「WiFi↔电池」间隙被吃掉 ~0.91dp。故在 0.25dp 基础上补 0.91dp ≈ 1.15dp，
      * 把放大的那截间距还回去，恢复放大前 WiFi↔电池 的协调感。信号↔WiFi 不受影响。
      */
-    private static final float EXTRA_BATTERY_DP = 1.15f;
+    /**
+     * ⚠ 2026-12-03 改为 0（符合系统、不出 bug）。
+     * 原值 1.15dp 是为补偿电池放大(BATTERY_SIZE_SCALE=1.07)吃掉的间隙而加的。
+     * 用户要求状态栏符合原生系统，归零 = 图标簇↔电池回到 vivo 原生 3dp，
+     * 完全符合系统。电池放大若仍吃间隙，应改 BATTERY_SIZE_SCALE 而非这里硬补。
+     */
+    private static final float EXTRA_BATTERY_DP = 0f;
 
     private static final int UNSET = Integer.MIN_VALUE;
 
