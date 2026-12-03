@@ -192,10 +192,31 @@ final class CcIosTileHook {
                 state = readStateViaTile(nativeTile);
             }
             diag("step2: state=" + (state != null ? "found" : "NULL"));
-            if (state != null) {
-                applyState(card, state, ctx);
-                diag("step2b: applyState done");
+
+            // ⚠ 特殊 widget / 无内容磁贴跳过：
+            // 1) state==null：磁贴状态还没加载，此时 overlay 只会得到一张空白卡（之后状态
+            //    handleStateChanged 也不一定能补上）→ 空白 bug 根源。跳过，走原生。
+            // 2) state 无 icon：连接组卡/媒体/亮度/音量/第三方app磁贴 不是标准开关磁贴，
+            //    有各自渲染 → 跳过，走原生（符合系统、不出 bug）。
+            if (state == null) {
+                diag("skip: state null (not loaded), render native");
+                return;
             }
+            Object iconObj = readField(state, "icon");
+            if (iconObj == null) {
+                diag("skip: special widget (no icon in state), render native");
+                return;
+            }
+
+            // 尺寸诊断：看容器 vs 原生磁贴实际宽高，定位 MATCH_PARENT 错位根因
+            diag("dims: container=" + container.getWidth() + "x" + container.getHeight()
+                    + " nativeTile=" + nativeTile.getWidth() + "x" + nativeTile.getHeight()
+                    + " containerPad=" + container.getPaddingLeft() + ","
+                    + container.getPaddingTop() + "," + container.getPaddingRight()
+                    + "," + container.getPaddingBottom());
+
+            applyState(card, state, ctx);
+            diag("step2b: applyState done");
 
             // 点击转发：自绘卡 → 原生磁贴 performClick（触发真实 QSTile.toggle）
             card.setListener(new CcIosTileCardView.TileListener() {
@@ -335,6 +356,10 @@ final class CcIosTileHook {
             boolean active = (stateVal instanceof Integer) && ((Integer) stateVal) >= 2;
 
             Drawable icon = extractIcon(iconObj, ctx);
+            diag("applyState: state=" + stateVal
+                    + " label=" + (label != null ? label.toString() : "null")
+                    + " iconObj=" + (iconObj != null ? iconObj.getClass().getSimpleName() : "null")
+                    + " drawable=" + (icon != null ? icon.getClass().getSimpleName() : "NULL"));
             card.setTile(label, secondary, icon, active);
         } catch (Throwable t) {
             Safety.fail("cc-ios-applystate", t);

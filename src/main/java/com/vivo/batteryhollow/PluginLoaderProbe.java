@@ -353,49 +353,63 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcScaleEnlarger install failed: " + t);
         }
+        // 阶段①②③ iOS 自绘 hook 独立开关：
+        // ⚠ 2026-12-03 对照实验结论：三 hook 全禁用时 CC 恢复全原生（用户确认）→ 空白是它们造成的。
+        //   标准磁贴网格开磁贴 hook 时正常（图标都对），故磁贴 hook 无辜；
+        //   滑条/媒体 hook hook 的正是特殊 widget 走的 setupContainer/set4x2MixWidget，
+        //   把原生设 INVISIBLE 换自绘但自绘未显示 → 盖空白。故先只开磁贴、禁滑条/媒体。
+        final boolean TILE_HOOK_ENABLED = true;    // 磁贴网格 iOS 卡（已验证正常）
+        final boolean SLIDER_HOOK_ENABLED = false; // 亮度/音量滑条（暂禁：盖空白特殊widget）
+        final boolean MEDIA_HOOK_ENABLED = false;  // 媒体卡（暂禁：盖空白特殊widget）
         // 阶段① iOS 风格磁贴网格：hook addContentView 把原生磁贴换成自绘 CcIosTileCardView
         // （保留原生磁贴模型+交互，只换渲染外壳；原生隐藏非双渲染，符合"作用在原生控制中心"）
-        try {
-            XposedInterface api = sXposed;
-            if (api != null) {
-                CcIosTileHook.install(api, cl, new CcIosTileHook.LogSink() {
-                    @Override
-                    public void log(int priority, String tag, String msg) {
-                        use.log(priority, tag, msg);
-                    }
-                });
+        if (TILE_HOOK_ENABLED) {
+            try {
+                XposedInterface api = sXposed;
+                if (api != null) {
+                    CcIosTileHook.install(api, cl, new CcIosTileHook.LogSink() {
+                        @Override
+                        public void log(int priority, String tag, String msg) {
+                            use.log(priority, tag, msg);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                use.log(Log.WARN, TAG, "CcIosTileHook install failed: " + t);
             }
-        } catch (Throwable t) {
-            use.log(Log.WARN, TAG, "CcIosTileHook install failed: " + t);
         }
-        // 阶段③ iOS 风格亮度/音量滑条：hook EditableBridgeContainer.setupContainer 换自绘 CcIosSliderView
-        try {
-            XposedInterface api = sXposed;
-            if (api != null) {
-                CcIosSliderHook.install(api, cl, new CcIosSliderHook.LogSink() {
-                    @Override
-                    public void log(int priority, String tag, String msg) {
-                        use.log(priority, tag, msg);
-                    }
-                });
+        if (SLIDER_HOOK_ENABLED) {
+            // 阶段③ iOS 风格亮度/音量滑条：hook EditableBridgeContainer.setupContainer 换自绘 CcIosSliderView
+            try {
+                XposedInterface api = sXposed;
+                if (api != null) {
+                    CcIosSliderHook.install(api, cl, new CcIosSliderHook.LogSink() {
+                        @Override
+                        public void log(int priority, String tag, String msg) {
+                            use.log(priority, tag, msg);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                use.log(Log.WARN, TAG, "CcIosSliderHook install failed: " + t);
             }
-        } catch (Throwable t) {
-            use.log(Log.WARN, TAG, "CcIosSliderHook install failed: " + t);
         }
-        // 阶段② iOS 风格媒体播放卡：hook VivoQs4x2MixWidgetController.set4x2MixWidget 换自绘 CcIosMediaCardView
-        // （数据用标准 MediaSessionManager，独立于跨进程 musicwidgetmix AIDL）
-        try {
-            XposedInterface api = sXposed;
-            if (api != null) {
-                CcIosMediaHook.install(api, cl, new CcIosMediaHook.LogSink() {
-                    @Override
-                    public void log(int priority, String tag, String msg) {
-                        use.log(priority, tag, msg);
-                    }
-                });
+        if (MEDIA_HOOK_ENABLED) {
+            // 阶段② iOS 风格媒体播放卡：hook VivoQs4x2MixWidgetController.set4x2MixWidget 换自绘 CcIosMediaCardView
+            // （数据用标准 MediaSessionManager，独立于跨进程 musicwidgetmix AIDL）
+            try {
+                XposedInterface api = sXposed;
+                if (api != null) {
+                    CcIosMediaHook.install(api, cl, new CcIosMediaHook.LogSink() {
+                        @Override
+                        public void log(int priority, String tag, String msg) {
+                            use.log(priority, tag, msg);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                use.log(Log.WARN, TAG, "CcIosMediaHook install failed: " + t);
             }
-        } catch (Throwable t) {
-            use.log(Log.WARN, TAG, "CcIosMediaHook install failed: " + t);
         }
     }
 
