@@ -45,6 +45,9 @@ final class CcGridTuner {
     /** 目标左右内缩（原生 -6dp -> +4dp，让面板有 iOS 那样的留白） */
     private static final float GRID_INSET_H_DP = 0f;
 
+    /** 目标网格顶部内缩（原生 22dp -> 14dp，收紧上半部分间距） */
+    private static final float GRID_INSET_TOP_DP = 14f;
+
     private static final boolean PASSTHROUGH = false;
 
     private static final int LOG_LIMIT = 30;
@@ -176,6 +179,11 @@ final class CcGridTuner {
             density = origPx / 20f;         // 原生 20dp
             if (density < 0.5f || density > 8f) return origPx;
             return Math.round(GRID_H_SPACING_DP * density);
+        }
+        if (resId == RES_GRID_INSET_TOP) {
+            density = origPx / 22f;         // 原生 22dp
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(GRID_INSET_TOP_DP * density);
         }
         if (resId == RES_GRID_INSET_H) {
             density = origPx / -6f;         // 原生 -6dp
