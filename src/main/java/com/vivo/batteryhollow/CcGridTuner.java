@@ -37,7 +37,7 @@ final class CcGridTuner {
     static final int RES_GRID_INSET_TOP    = 0x77071f59;
 
     /** 目标磁贴间隔（原生 6dp -> 10dp） */
-    private static final float GRID_SPACING_DP = 10f;
+    private static final float GRID_SPACING_DP = 30f;
 
     /** 目标横向间距（原生 20dp -> 14dp） */
     private static final float GRID_H_SPACING_DP = 14f;
@@ -51,7 +51,8 @@ final class CcGridTuner {
     /** 目标网格底部内缩（原生 11dp -> 14dp，与顶部对称） */
     private static final float GRID_INSET_BOTTOM_DP = 14f;
 
-    private static final boolean PASSTHROUGH = false;
+    /** true = 完全不改值，完全走 vivo 原生尺寸（用户 2026-12-04 决定：网格间距不重要，恢复原生） */
+    private static final boolean PASSTHROUGH = true;
 
     private static final int LOG_LIMIT = 30;
     private static int logCount;
