@@ -53,27 +53,106 @@ final class CcGridTuner {
     static final int RES_TILE_2X1_W = 0x77071fea;
     /** SIZE_2x1 高（原生 132dp = 528px） */
     static final int RES_TILE_2X1_H = 0x77071fe9;
+    /** SIZE_1x1 宽（原生 56dp）—— 普通磁贴 */
+    static final int RES_TILE_1X1_W = 0x77071fe4;
+    /** SIZE_1x1 高（原生 74dp） */
+    static final int RES_TILE_1X1_H = 0x77071fdf;
+    /** SIZE_2x2 宽（原生 132dp）—— 大卡/媒体卡 */
+    static final int RES_TILE_2X2_W = 0x77071fec;
+    /** SIZE_2x2 高（原生 132dp） */
+    static final int RES_TILE_2X2_H = 0x77071feb;
+    /** SIZE_1x2 宽（原生 132dp） */
+    static final int RES_TILE_1X2_W = 0x77071fe8;
+    /** SIZE_1x2 高（原生 56dp） */
+    static final int RES_TILE_1X2_H = 0x77071fe5;
+
+    // ── 尺寸体系（静态分析实证，2026-12-05）────────────────────────────
+    //
+    // vivo 的磁贴宽度遵循统一公式：
+    //     width(n) = n * 56 + (n-1) * 20        （n = 跨越的列数）
+    // 验证：
+    //     n=1:  56                                  -> 1x1 / 2x1 宽
+    //     n=2:  56*2 + 20 = 132                     -> 2x2 / 1x2 宽
+    //     n=4:  56*4 + 20*3 = 284                   -> 4x1 / 4x2 宽
+    // 高度同理（行方向），1 行 = 56，2 行 = 132。
+    //
+    // 这里的 20 与 vivo_super_qs_grid_horizontal_spacing(20dp) 一致；
+    // 注意它**不是** grid_vertical_spacing(6dp) —— 所以改垂直间距不会影响磁贴尺寸。
+    //
+    // iOS 26 同构公式（实测反推，误差 0.0px）：
+    //     列宽 68pt，列间距 15pt
+    //     4 列 + 3 间距 + 2 边距 38pt = 393pt  ✓
+    //
+    // 按占屏比例把 iOS 换算到 vivo 360dp：
+    //     列宽 68/393 = 17.30%  ->  62.3dp
+    //     间距 15/393 =  3.82%  ->  13.7dp
+    // 于是 vivo 的新公式应为：
+    //     width(n) = n * 62.3 + (n-1) * 13.7
+    //     n=1:  62.3    n=2: 138.3    n=4: 290.4
+
+    /** 列宽（dp）：iOS 68pt 占屏 17.30% -> 62.3dp */
+    private static final float COL_W_DP = 62.3f;
+
+    /** 列间距（dp）：iOS 15pt 占屏 3.82% -> 13.7dp */
+    private static final float COL_GAP_DP = 13.7f;
+
+    /** 单列宽 n 列的部件宽度 */
+    private static float spanWidthDp(int n) {
+        return n * COL_W_DP + (n - 1) * COL_GAP_DP;
+    }
 
     /**
-     * 滑条目标宽度（dp）。原生 56dp。
-     *
-     * iOS 26 实测 204x452px @1179 宽 = 占屏 17.30% 宽 / 17.68% 高。
-     * 换算到 vivo 1440px：1440 x 0.1730 = 249px = 62.3dp。
-     * 星星容量：每格 76dp（容器 304dp / 4），62.3 装得下。
+     * 滑条宽度（dp）。= 1 列 = 62.3dp。
+     * iOS 66.0... 实测 204px/1179 = 17.30%，vivo 1440*0.1730 = 249px = 62.3dp。
      */
-    private static final float TILE_2X1_W_DP = 62.3f;
+    private static final float TILE_2X1_W_DP = spanWidthDp(1);
 
     /**
-     * 滑条目标高度（dp）。原生 132dp。
-     * 3168 x 0.1768 = 560px = 140.0dp。格高 152dp，装得下。
+     * 滑条高度（dp）。原生 132dp。
+     * iOS 452px/2556 = 17.68%，vivo 3168*0.1768 = 560px = 140.0dp。
      */
     private static final float TILE_2X1_H_DP = 140.0f;
+
+    /** 磁贴宽（dp）= 1 列 */
+    private static final float TILE_1X1_W_DP = spanWidthDp(1);
+
+    /**
+     * 磁贴高（dp）。原生 74dp。
+     *
+     * iOS 的 1x1 磁贴是正圆 68x68pt（宽高比 1.000），
+     * vivo 原生是 56x74dp（宽高比 0.757，偏高）。
+     * 要和 iOS 一致的形状，高度应与宽度相等 = 62.3dp。
+     * 但 vivo 磁贴内含文字标签，压到 62.3 会挤。
+     * 这里取 iOS 的占屏高比例：68/852 = 7.98% -> 792*0.0798 = 63.2dp。
+     */
+    private static final float TILE_1X1_H_DP = 63.2f;
+
+    /** 2x2 卡宽（dp）= 2 列 + 1 间距 = 138.3dp */
+    private static final float TILE_2X2_W_DP = spanWidthDp(2);
+
+    /** 2x2 卡高（dp）：iOS 453px/2556 = 17.72% -> 140.4dp */
+    private static final float TILE_2X2_H_DP = 140.4f;
+
+    /** 1x2 宽（dp）= 2 列 = 138.3dp */
+    private static final float TILE_1X2_W_DP = spanWidthDp(2);
+
+    /** 1x2 高（dp）：iOS 109px/2556 = 4.26% -> 33.8dp */
+    private static final float TILE_1X2_H_DP = 33.8f;
+
+    /**
+     * 是否启用部件尺寸调整。
+     * 分批验证：滑条已验证通过，磁贴/大卡待设备确认后再打开。
+     */
+    private static final boolean ENABLE_TILE_1X1 = false;
+    private static final boolean ENABLE_TILE_2X2 = false;
+    private static final boolean ENABLE_TILE_1X2 = false;
+    private static final boolean ENABLE_TILE_2X1 = true;
 
     /** 目标磁贴间隔（原生 6dp -> 10dp） */
     private static final float GRID_SPACING_DP = 6f;   // 原生 6dp（不调）
 
-    /** 目标横向间距（原生 20dp -> 14dp） */
-    private static final float GRID_H_SPACING_DP = 20f;  // 原生 20dp（不调）
+    /** 目标横向间距（原生 20dp）—— 不调，改它会让 4 列排不下 */
+    private static final float GRID_H_SPACING_DP = 20f;
 
     /** 目标左右内缩（原生 -6dp -> +4dp，让面板有 iOS 那样的留白） */
     private static final float GRID_INSET_H_DP = -6f;  // 原生 -6dp（不调）
@@ -217,24 +296,59 @@ final class CcGridTuner {
             case RES_SEEKBAR_ICON_MARGIN: return "seekbar_icon_margin";
             case RES_TILE_2X1_W: return "tile_2x1_width";
             case RES_TILE_2X1_H: return "tile_2x1_height";
+            case RES_TILE_1X1_W: return "tile_1x1_width";
+            case RES_TILE_1X1_H: return "tile_1x1_height";
+            case RES_TILE_2X2_W: return "tile_2x2_width";
+            case RES_TILE_2X2_H: return "tile_2x2_height";
+            case RES_TILE_1X2_W: return "tile_1x2_width";
+            case RES_TILE_1X2_H: return "tile_1x2_height";
             default: return null;
         }
     }
 
+    /** 由原生像素值反推 density，再换算成目标 dp。 */
+    private static int scaleTo(int origPx, float nativeDp, float targetDp) {
+        float density = origPx / nativeDp;
+        if (density < 0.5f || density > 8f) return origPx;
+        return Math.round(targetDp * density);
+    }
+
     private static int tunedPx(int resId, int origPx) {
         float density;
-        // ── 滑条尺寸 ────────────────────────────────────────────────
-        // 原生 56dp / 132dp。目标 62.3dp / 140dp（iOS 26 占屏比例）。
-        // 密度由原生值反推，避免依赖某个固定的 density 常量。
+        // ── 部件尺寸（TileSizeEnum 资源）──────────────────────────────
+        // 原生值见 vivo 的尺寸公式 width(n) = n*56 + (n-1)*20：
+        //   1x1/2x1 宽 56，2x1 高 132，1x2 宽 132 高 56，2x2 132x132
         if (resId == RES_TILE_2X1_W) {
-            density = origPx / 56f;
-            if (density < 0.5f || density > 8f) return origPx;
-            return Math.round(TILE_2X1_W_DP * density);
+            if (!ENABLE_TILE_2X1) return origPx;
+            return scaleTo(origPx, 56f, TILE_2X1_W_DP);
         }
         if (resId == RES_TILE_2X1_H) {
-            density = origPx / 132f;
-            if (density < 0.5f || density > 8f) return origPx;
-            return Math.round(TILE_2X1_H_DP * density);
+            if (!ENABLE_TILE_2X1) return origPx;
+            return scaleTo(origPx, 132f, TILE_2X1_H_DP);
+        }
+        if (resId == RES_TILE_1X1_W) {
+            if (!ENABLE_TILE_1X1) return origPx;
+            return scaleTo(origPx, 56f, TILE_1X1_W_DP);
+        }
+        if (resId == RES_TILE_1X1_H) {
+            if (!ENABLE_TILE_1X1) return origPx;
+            return scaleTo(origPx, 74f, TILE_1X1_H_DP);
+        }
+        if (resId == RES_TILE_2X2_W) {
+            if (!ENABLE_TILE_2X2) return origPx;
+            return scaleTo(origPx, 132f, TILE_2X2_W_DP);
+        }
+        if (resId == RES_TILE_2X2_H) {
+            if (!ENABLE_TILE_2X2) return origPx;
+            return scaleTo(origPx, 132f, TILE_2X2_H_DP);
+        }
+        if (resId == RES_TILE_1X2_W) {
+            if (!ENABLE_TILE_1X2) return origPx;
+            return scaleTo(origPx, 132f, TILE_1X2_W_DP);
+        }
+        if (resId == RES_TILE_1X2_H) {
+            if (!ENABLE_TILE_1X2) return origPx;
+            return scaleTo(origPx, 56f, TILE_1X2_H_DP);
         }
         if (resId == RES_GRID_V_SPACING) {
             density = origPx / 6f;          // 原生 6dp
