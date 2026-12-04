@@ -83,6 +83,23 @@ final class CcBigCardCorner {
     /** 每个玻璃层最多记多少条探针日志 */
     private static final int PROBE_LOG_LIMIT = 4;
 
+    /** 媒体卡相关的 View 类（插件 vivoqscenter.view 包） */
+    private static final String[] MEDIA_CLASSES = {
+            "com.vivo.systemuiplugin.systemui.vivoqscenter.view.VivoQsMixMusicContainer",
+            "com.vivo.systemuiplugin.systemui.vivoqscenter.view.Vivo4x2MixWidgetContainer",
+    };
+
+    private static volatile int mediaProbed;
+
+    /** 媒体卡探针最多抓几次 */
+    private static final int MEDIA_PROBE_LIMIT = 4;
+
+    /** 是否对媒体卡本体启用 outline 裁剪（实验开关） */
+    private static final boolean MEDIA_OUTLINE_CLIP = false;
+
+    /** 媒体卡圆角承载者的 OutlineProvider 类名（OriginOS 混淆名） */
+    private static final String MEDIA_PROBE_TAG = "com.originui.core.utils.c";
+
     private static int probeCount;
     private static int probeFailCount;
 
@@ -245,58 +262,191 @@ final class CcBigCardCorner {
         mark(hooked > 0 ? "installed-" + hooked : "install-fail");
     }
 
-    /** 诊断 + 处理：媒体卡容器子树。 */
+    /**
+     * 媒体卡（2×4 音乐卡）圆角。
+     *
+     * ── 结构实证（smali）──
+     *   VivoQsMixMusicContainer  extends ResizableContainerView extends FrameLayout
+     *     implements VivoEffectView            ← 是接口，不是 VivoEffectSimpleView 子类
+     *   所以 VivoEffectSimpleView 的构造 hook 抓不到它。
+     *
+     *   VivoEffectView 接口里**没有** setCustomFilletProvider；
+     *   该类虽有一个同名方法，但方法体是空的（只做非空检查后 return）。
+     *   → 媒体卡的圆角不是走材质引擎，而是普通 View 的 background/clip。
+     */
     private static void hookMediaContainer(final XposedInterface xposed,
                                            final ClassLoader pluginCl, final LogSink sink) {
-        try {
-            Class<?> c = Class.forName(
-                    "com.vivo.systemuiplugin.systemui.qs.ui.Vivo4x2MixWidgetContainer",
-                    false, pluginCl);
-            for (final java.lang.reflect.Constructor<?> ctor : c.getDeclaredConstructors()) {
-                try {
-                    xposed.hook(ctor).intercept(new XposedInterface.Hooker() {
-                        @Override
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object r = chain.proceed();
-                            try {
-                                Object self = chain.getThisObject();
-                                if (self instanceof View) {
-                                    final View v = (View) self;
-                                    // 装 vivo 官方圆角回调探针（先观察，不改行为）
-                                    installFilletProbe(v, pluginCl, sink);
-                                    v.addOnAttachStateChangeListener(
-                                            new View.OnAttachStateChangeListener() {
-                                                @Override
-                                                public void onViewAttachedToWindow(View view) {
-                                                    view.post(new Runnable() {
-                                                        @Override
-                                                        public void run() {
-                                                            dumpTree(v, 0, new StringBuilder(), sink);
-                                                        }
-                                                    });
-                                                }
-
-                                                @Override
-                                                public void onViewDetachedFromWindow(View view) {
-                                                }
-                                            });
+        for (final String cls : MEDIA_CLASSES) {
+            try {
+                Class<?> c = Class.forName(cls, false, pluginCl);
+                for (final java.lang.reflect.Constructor<?> ctor : c.getDeclaredConstructors()) {
+                    try {
+                        xposed.hook(ctor).intercept(new XposedInterface.Hooker() {
+                            @Override
+                            public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                                Object r = chain.proceed();
+                                try {
+                                    Object self = chain.getThisObject();
+                                    if (self instanceof View) {
+                                        final View v = (View) self;
+                                        // ⚠ post 一帧仍太早：媒体卡的子 View 还没 add 进来。
+                                        //   改在 layout 完成后探（此时子树已成型）。
+                                        v.addOnLayoutChangeListener(
+                                                new View.OnLayoutChangeListener() {
+                                                    @Override
+                                                    public void onLayoutChange(View view, int l, int t,
+                                                                               int r, int b,
+                                                                               int ol, int ot,
+                                                                               int or, int ob) {
+                                                        probeMediaCard(v, sink);
+                                                    }
+                                                });
+                                    }
+                                } catch (Throwable t) {
+                                    Safety.fail("media-corner-ctor", t);
                                 }
-                            } catch (Throwable t) {
-                                Safety.fail("big-corner-media-ctor", t);
+                                return r;
                             }
-                            return r;
-                        }
-                    });
-                    sink.log(Log.INFO, TAG, "hooked media container ctor");
-                    return;
-                } catch (Throwable t) {
-                    sink.log(Log.WARN, TAG, "media ctor skip: " + t);
+                        });
+                    } catch (Throwable t) {
+                        sink.log(Log.WARN, TAG, "media hook ctor skip: " + t);
+                    }
                 }
+                sink.log(Log.INFO, TAG, "media corner hook installed on "
+                        + cls.substring(cls.lastIndexOf('.') + 1));
+            } catch (Throwable t) {
+                sink.log(Log.WARN, TAG, "media hook skip " + cls + ": " + t);
             }
-        } catch (Throwable t) {
-            sink.log(Log.WARN, TAG, "hookMediaContainer skip: " + t);
         }
     }
+
+    /** 探明媒体卡的圆角承载方式；并对本体尝试 outline 裁剪。 */
+    private static void probeMediaCard(final View v, LogSink sink) {
+        // 折叠态(2x2) 与展开态(2x4) 尺寸不同，允许抓多次，但设上限避免刷屏
+        if (mediaProbed >= MEDIA_PROBE_LIMIT) return;
+        mediaProbed++;
+        try {
+            StringBuilder sb = new StringBuilder();
+            sb.append("media card = ").append(v.getClass().getSimpleName());
+            sb.append(" size=").append(v.getWidth()).append('x').append(v.getHeight());
+            sb.append(" clipToOutline=").append(v.getClipToOutline());
+            android.graphics.drawable.Drawable bg = v.getBackground();
+            sb.append(" bg=").append(bg == null ? "null" : bg.getClass().getName());
+            if (bg instanceof android.graphics.drawable.GradientDrawable) {
+                // 只能读到存在的角；用 shape 反推不现实，这里记录类型即可
+                sb.append("(GradientDrawable)");
+            }
+            android.view.ViewOutlineProvider op = v.getOutlineProvider();
+            sb.append(" outlineProvider=")
+              .append(op == null ? "null" : op.getClass().getSimpleName());
+            sink.log(Log.INFO, TAG, sb.toString());
+            // 递归 dump 子树，找出真正承载玻璃的 View
+            sink.log(Log.INFO, TAG, mediaTree(v, 0, new StringBuilder()).toString());
+            // 祖先链：每层的类/背景/裁剪/阴影，找圆角到底由谁承载
+            StringBuilder anc = new StringBuilder("media ancestors:");
+            android.view.ViewParent p = v.getParent();
+            int guard = 0;
+            while (p instanceof View && guard++ < 10) {
+                View pv = (View) p;
+                anc.append('\n').append("  ").append(pv.getClass().getSimpleName())
+                   .append(' ').append(pv.getWidth()).append('x').append(pv.getHeight());
+                android.graphics.drawable.Drawable pbg = pv.getBackground();
+                anc.append(" bg=").append(pbg == null ? "null"
+                        : pbg.getClass().getSimpleName());
+                if (pv.getClipToOutline()) anc.append(" clip");
+                anc.append(" elev=").append(pv.getElevation());
+                p = pv.getParent();
+            }
+            sink.log(Log.INFO, TAG, anc.toString());
+            // 圆角真正承载者是子树里带 clipToOutline 的那层（outline=com.originui.core.utils.c）。
+            // 不依赖类名，直接找「clip + 圆角 outline」的 View 并替换 provider。
+            if (MEDIA_OUTLINE_CLIP) {
+                applyCornerToClippedDescendant(v, sink);
+            }
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "media probe fail: " + t);
+        }
+    }
+
+    /**
+     * 在媒体卡子树里找圆角承载者并改半径。
+     *
+     * 实测结构（iQOO15 / OriginOS 7）：
+     *   VivoQsMixMusicContainer 528x528  bg=ColorDrawable
+     *     B 528x528
+     *       RelativeLayout 528x528
+     *         RelativeLayout 528x528 bg=ColorDrawable clip[outline=com.originui.core.utils.c]  ← 这个
+     *           LinearLayout 528x96 / ImageButton x3
+     */
+    private static void applyCornerToClippedDescendant(View root, LogSink sink) {
+        final float r = TARGET_RADIUS_DP * root.getResources().getDisplayMetrics().density;
+        int changed = 0;
+        int logged = 0;
+        java.util.ArrayDeque<View> q = new java.util.ArrayDeque<>();
+        q.add(root);
+        int guard = 0;
+        while (!q.isEmpty() && guard++ < 60) {
+            View cur = q.poll();
+            if (cur != root && cur.getClipToOutline()) {
+                android.view.ViewOutlineProvider op = cur.getOutlineProvider();
+                String opName = op == null ? "null" : op.getClass().getName();
+                if (MEDIA_PROBE_TAG.equals(opName)) {
+                    final View target = cur;
+                    target.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                        @Override
+                        public void getOutline(View view, android.graphics.Outline outline) {
+                            outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
+                        }
+                    });
+                    target.invalidateOutline();
+                    target.invalidate();
+                    changed++;
+                } else if (logged < 6) {
+                    logged++;
+                    sink.log(Log.INFO, TAG, "media clip view: outline=" + opName
+                            + " " + cur.getWidth() + "x" + cur.getHeight());
+                }
+            }
+            if (cur instanceof android.view.ViewGroup) {
+                android.view.ViewGroup g = (android.view.ViewGroup) cur;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    View ch = g.getChildAt(i);
+                    if (ch != null) q.add(ch);
+                }
+            }
+        }
+        if (changed > 0) {
+            sink.log(Log.INFO, TAG, "media corner applied on " + changed
+                    + " clipped view(s), r=" + r + "px");
+        }
+    }
+
+    /** 递归描述媒体卡子树：真实类名/尺寸/背景/裁剪/outline。 */
+    private static StringBuilder mediaTree(View v, int depth, StringBuilder sb) {
+        if (depth > 5 || v == null) return sb;
+        for (int i = 0; i < depth; i++) sb.append(' ');
+        String cn = v.getClass().getName();
+        sb.append(cn.startsWith("android.") ? v.getClass().getSimpleName() : cn);
+        sb.append(' ').append(v.getWidth()).append('x').append(v.getHeight());
+        android.graphics.drawable.Drawable bg = v.getBackground();
+        if (bg != null) sb.append(" bg=").append(bg.getClass().getSimpleName());
+        if (v.getClipToOutline()) {
+            sb.append(" clip");
+            android.view.ViewOutlineProvider op = v.getOutlineProvider();
+            sb.append("[outline=").append(op == null ? "null"
+                    : op.getClass().getName()).append(']');
+        }
+        sb.append('\n');
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < Math.min(g.getChildCount(), 10); i++) {
+                mediaTree(g.getChildAt(i), depth + 1, sb);
+            }
+        }
+        return sb;
+    }
+
+    private static boolean dumpTreeUsed;
 
     private static final java.util.concurrent.atomic.AtomicInteger MEDIA_DIAG =
             new java.util.concurrent.atomic.AtomicInteger();
