@@ -372,6 +372,12 @@ final class PluginLoaderProbe {
         try {
             XposedInterface api = sXposed;
             if (api != null) {
+                CcSliderFill.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
                 CcSliderWidth.install(api, cl, new CcBigCardCorner.LogSink() {
                     @Override
                     public void log(int priority, String tag, String msg) {

@@ -42,7 +42,7 @@ final class CcSliderWidth {
     private static final float SCALE_X = 1.61f;
     private static final float SCALE_Y = 1.49f;
 
-    private static final boolean ENABLED = true;
+    private static final boolean ENABLED = false;
 
     private static final int LOG_LIMIT = 6;
     private static int logCount;
