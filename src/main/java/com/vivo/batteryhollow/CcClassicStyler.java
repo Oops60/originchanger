@@ -78,12 +78,13 @@ final class CcClassicStyler {
 
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final LogSink sink) {
-        // 2026-12-04 启用：设计文档 §3.3 的 GLASS_CARD 就地改造（改原生 tile 自身
-        // background + 隐藏内层玻璃 bgView），图标/文字/布局全部保留原生。
-        // （此前"黑屏"是屏幕休眠导致的截图假象，非本改动所致。）
-        installImpl(xposed, pluginCl, sink);
+        // 2026-12-04 按用户要求停用：本类会给磁贴自绘背景（GradientDrawable），
+        // 属于「模块独立绘制的控制中心」，先全部关掉，只保留原生材质调参。
+        sink.log(Log.INFO, TAG, "CcClassicStyler DISABLED (按用户要求：禁自绘)");
+        return;
     }
 
+    @SuppressWarnings("unused")
     private static void installImpl(final XposedInterface xposed, final ClassLoader pluginCl,
                         final LogSink sink) {
         if (xposed == null || pluginCl == null) return;

@@ -23,6 +23,13 @@ if (-not $s) {
 }
 Write-Host "目标设备: $s"
 
+# ---- 预检：root 必须在，否则直接中止，绝不盲推 ----
+$uid = (adb -s $s shell "su -c id" 2>$null | Out-String).Trim()
+if ($uid -notmatch "uid=0") {
+    throw "预检失败：root 不可用（$uid）。请先重启手机或打开 SukiSU 恢复 root，再部署。"
+}
+Write-Host "root 正常: $uid"
+
 Write-Host "=== 1) push APK ==="
 adb -s $s push $apk /data/local/tmp/originchanger.apk
 
@@ -44,15 +51,37 @@ if ($pathLine -match 'package:(.+)') {
     Write-Host "  ⚠ 未读到安装路径，跳过（需手动处理）"
 }
 
-Write-Host "=== 4) 重启 daemon（--force）==="
-adb -s $s shell "su -c '/data/adb/modules/zygisk_lsposed/lspctl stop'" 2>&1
-Start-Sleep -Seconds 3
-adb -s $s shell "su -c 'nohup /data/adb/modules/zygisk_lsposed/daemon --force >/dev/null 2>&1 &'" 2>&1
-Start-Sleep -Seconds 4
+# ---------------------------------------------------------------
+# ⚠ 稳定性铁律（2026-12-04 血泪教训）：
+#   旧版每次都 `setprop ctl.restart zygote`（软重启整个框架）。在 iQOO15 上
+#   连续几次会导致：整机重启 → SukiSU 内核模块加载失败（seccomp 拦截）
+#   → root 丢失 → LSPosed 模块全部失效。
+#   现在改为：
+#     · 绝不重启 zygote，只重启 com.android.systemui 这一个进程；
+#     · LSPosed daemon 保持不动（模块 dex 已随 APK 更新，SystemUI 重起即重读）；
+#     · 加冷却保护：距上次部署 < 120 秒直接拒绝，避免连点把系统搞崩。
+# ---------------------------------------------------------------
 
-Write-Host "=== 5) 软重启 zygote（加载新 dex）==="
-adb -s $s shell "su -c 'setprop ctl.restart zygote'"
-Start-Sleep -Seconds 22
+$stampFile = Join-Path $env:TEMP "oc_last_deploy.txt"
+if (Test-Path $stampFile) {
+    $last = [int](Get-Content $stampFile -Raw).Trim()
+    $now = [int][double]::Parse((Get-Date -UFormat %s))
+    $gap = $now - $last
+    if ($gap -lt 120) {
+        throw "冷却中：距上次部署仅 ${gap}s（需 ≥120s）。频繁部署会把系统搞崩，请稍候。"
+    }
+}
+
+Write-Host "=== 4) 重启 SystemUI（只重启这一个进程，不动 zygote）==="
+adb -s $s shell "su -c 'pkill -f com.android.systemui'" 2>&1
+Start-Sleep -Seconds 8
+$deadline = (Get-Date).AddSeconds(60)
+while ((Get-Date) -lt $deadline) {
+    $p = (adb -s $s shell "pidof com.android.systemui" 2>$null | Out-String).Trim()
+    if ($p) { Write-Host "  SystemUI 已重启 pid=$p"; break }
+    Start-Sleep -Seconds 3
+}
+[int][double]::Parse((Get-Date -UFormat %s)) | Set-Content -Path $stampFile
 Write-Host "  boot_completed = $(adb -s $s shell 'getprop sys.boot_completed')"
 
 Write-Host "=== 6) 验证 ==="

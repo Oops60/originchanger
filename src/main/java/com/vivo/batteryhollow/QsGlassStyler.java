@@ -518,17 +518,24 @@ final class QsGlassStyler {
             return;
         }
 
+        // 区分「选中态」与「未选中态」：
+        //   选中态 = getQsActiveMaterialParam（不含 "InActive"）
+        //   未选中 = getQsInActiveMaterialParam / ...Dark
+        // 上一轮把两者一起加厚，导致选中态白色过实 → 选中态回退原生值。
+        boolean selected = !getter.contains("InActive");
+
         Float blur = (Float) safeGet(fBlur, params);
-        if (blur != null && blur > 0f) {
-            safeSet(fBlur, params, blur * 1.30f);   // 原值：1.75 会让卡片发糊
+        if (blur != null && blur > 0f && !selected) {
+            safeSet(fBlur, params, blur * 1.30f);   // 仅未选中态加模糊
         }
 
         Float op1 = (Float) safeGet(fOp1, params);
         Float op2 = (Float) safeGet(fOp2, params);
         Float op3 = (Float) safeGet(fOp3, params);
-        // 2026-12-04 修正：「太透」是因为之前把蒙层压到 0.55/0.62。
-        // 现在改为在原生的基础上**加厚**，白色 veil 才站得住。
-        float q = dark ? 1.15f : 1.10f;
+        // 选中态：保持 vivo 原生白色（不动）。
+        // 未选中态：原生偏透，略微加厚让 veil 站得住。
+        // ⚠ 历史坑：曾把两者一起压到 0.55/0.62 → 磁贴太透（用户否决）。
+        float q = selected ? 1.0f : (dark ? 1.15f : 1.10f);
         if (op1 != null) safeSet(fOp1, params, Math.min(op1 * q, 1f));
         if (op2 != null) safeSet(fOp2, params, Math.min(op2 * q, 1f));
         if (op3 != null) safeSet(fOp3, params, Math.min(op3 * q, 1f));

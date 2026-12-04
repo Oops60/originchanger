@@ -32,10 +32,18 @@ final class Guard {
     private static final String TAG = "BatteryHollow";
     private static final String NAME = "batteryhollow.guard";
 
-    /** 统计窗口：3 分钟 */
-    private static final long WINDOW_MS = 180_000L;
-    /** 窗口内允许的最大装载次数 */
-    private static final int MAX_LOADS = 4;
+    /**
+     * 统计窗口：60 秒（原 180 秒）。
+     *
+     * 为什么收紧：真正的崩溃循环是「SystemUI 秒级被反复杀掉重启」，
+     * 60 秒内会远超阈值；而开发者「改代码 → 部署 → 看效果」的正常节奏
+     * 间隔通常在 2 分钟以上，不该被误判为崩溃循环。
+     * 原 180 秒窗口 + 阈值 4，导致连续部署 4 次就把 hook 全关（表现为
+     * 「软重启几次模块就失效」）。
+     */
+    private static final long WINDOW_MS = 60_000L;
+    /** 窗口内允许的最大装载次数（原 4，放宽到 6 给调试留余量） */
+    private static final int MAX_LOADS = 6;
 
     private static final String[] CANDIDATES = {
             "/data/user_de/0/com.android.systemui/" + NAME,
@@ -93,6 +101,15 @@ final class Guard {
         if (count >= MAX_LOADS) {
             Log.e(TAG, "guard: " + count + " loads within " + (WINDOW_MS / 1000)
                     + "s -> skip hooks this load (avoid SystemUI crash loop)");
+            // 落一个可见标记：重启后日志会被冲掉，靠这个文件判断「模块为何不生效」
+            try {
+                File dir = f.getParentFile();
+                if (dir != null) {
+                    File m = new File(dir, "batteryhollow.guard-tripped");
+                    write(m, count + " " + now);
+                }
+            } catch (Throwable ignored) {
+            }
             return false;
         }
         if (count > 1) {
