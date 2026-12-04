@@ -68,7 +68,7 @@ final class CcParts {
     };
 
     /** 总开关 */
-    private static final boolean ENABLED = true;
+    private static final boolean ENABLED = false;
 
     /** 是否只观测（打印每个部件实测尺寸，不改） */
     private static final boolean OBSERVE_ONLY = true;

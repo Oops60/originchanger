@@ -38,6 +38,37 @@ final class CcGridTuner {
     /** 滑条图标距胶囊底部的 margin（原生 11.4dp） */
     static final int RES_SEEKBAR_ICON_MARGIN = 0x77071db3;
 
+    // ── 部件尺寸（TileSizeEnum 的 dimen 资源）─────────────────────────
+    //
+    // TileSizeEnum 是 vivo 所有部件尺寸的唯一出口：
+    //   widthDimenRes  -> getWidthPx()  -> QsUtils.getFixedDimensionPixelSize()
+    //   heightDimenRes -> getHeightPx() -> 同上
+    //   bg/icon 的资源为 null 时回落 width/height。
+    // 尺寸在每次布局时实时取值，所以在这里拦截即可生效；
+    // 之前改 LayoutParams 无效，正因为每次布局都会从资源重新取。
+    //
+    // 滑条 = SIZE_2x1（rowSpan 1, columnSpan 2）。
+
+    /** SIZE_2x1 宽（原生 56dp = 224px）—— 音量/亮度滑条 */
+    static final int RES_TILE_2X1_W = 0x77071fea;
+    /** SIZE_2x1 高（原生 132dp = 528px） */
+    static final int RES_TILE_2X1_H = 0x77071fe9;
+
+    /**
+     * 滑条目标宽度（dp）。原生 56dp。
+     *
+     * iOS 26 实测 204x452px @1179 宽 = 占屏 17.30% 宽 / 17.68% 高。
+     * 换算到 vivo 1440px：1440 x 0.1730 = 249px = 62.3dp。
+     * 星星容量：每格 76dp（容器 304dp / 4），62.3 装得下。
+     */
+    private static final float TILE_2X1_W_DP = 62.3f;
+
+    /**
+     * 滑条目标高度（dp）。原生 132dp。
+     * 3168 x 0.1768 = 560px = 140.0dp。格高 152dp，装得下。
+     */
+    private static final float TILE_2X1_H_DP = 140.0f;
+
     /** 目标磁贴间隔（原生 6dp -> 10dp） */
     private static final float GRID_SPACING_DP = 6f;   // 原生 6dp（不调）
 
@@ -50,8 +81,18 @@ final class CcGridTuner {
     /** 目标网格顶部内缩（原生 22dp -> 14dp，收紧上半部分间距） */
     private static final float GRID_INSET_TOP_DP = 22f;  // 原生 22dp -> 40dp：整体下移
 
-    /** 滑条图标 margin 目标：随滑条放大同比调整（11.4 * 150/132 ≈ 13dp） */
-    private static final float SEEKBAR_ICON_MARGIN_DP = 18f;
+    /**
+     * 滑条图标 margin（原生 11.4dp）。
+     *
+     * 实测 VivoQsSeekBar.onLayout：
+     *   y = getHeight() - mIcon.getHeight() - mIconMargin
+     * 图标位置是相对「底部」算的，所以滑条变高时图标会自动跟着下移，
+     * 不需要为高度变化补偿这个 margin —— 保持原生 11.4dp 即可。
+     *
+     * （之前设成 18dp 是为了补偿「用 LayoutParams 改高度不生效」那版，
+     *   现在尺寸走资源、高度真的会变，补偿反而会让图标偏离。）
+     */
+    private static final float SEEKBAR_ICON_MARGIN_DP = 11.4f;
 
     /** 目标网格底部内缩（原生 11dp -> 14dp，与顶部对称） */
     private static final float GRID_INSET_BOTTOM_DP = 11f;  // 原生 11dp（不调）
@@ -174,12 +215,27 @@ final class CcGridTuner {
             case RES_GRID_INSET_H: return "grid_inset_h";
             case RES_GRID_INSET_TOP: return "grid_inset_top";
             case RES_SEEKBAR_ICON_MARGIN: return "seekbar_icon_margin";
+            case RES_TILE_2X1_W: return "tile_2x1_width";
+            case RES_TILE_2X1_H: return "tile_2x1_height";
             default: return null;
         }
     }
 
     private static int tunedPx(int resId, int origPx) {
         float density;
+        // ── 滑条尺寸 ────────────────────────────────────────────────
+        // 原生 56dp / 132dp。目标 62.3dp / 140dp（iOS 26 占屏比例）。
+        // 密度由原生值反推，避免依赖某个固定的 density 常量。
+        if (resId == RES_TILE_2X1_W) {
+            density = origPx / 56f;
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(TILE_2X1_W_DP * density);
+        }
+        if (resId == RES_TILE_2X1_H) {
+            density = origPx / 132f;
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(TILE_2X1_H_DP * density);
+        }
         if (resId == RES_GRID_V_SPACING) {
             density = origPx / 6f;          // 原生 6dp
             if (density < 0.5f || density > 8f) return origPx;

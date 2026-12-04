@@ -37,7 +37,7 @@ final class CcGridWidth {
     /** 目标左右 margin（0 = 撑满） */
     private static final int TARGET_SIDE_MARGIN = 0;
 
-    private static final boolean ENABLED = true;
+    private static final boolean ENABLED = false;
 
     private static final int LOG_LIMIT = 4;
     private static int logCount;

@@ -81,7 +81,7 @@ final class CcBigCardCorner {
             "com.vivo.systemuiplugin.LocalDependency";
 
     /** 探针开关：只观察 vivo 何时回调 getRadius，不改变半径 */
-    private static final boolean PROBE_FILLET_PROVIDER = true;
+    private static final boolean PROBE_FILLET_PROVIDER = false;
 
     /** 每个玻璃层最多记多少条探针日志 */
     private static final int PROBE_LOG_LIMIT = 0;

@@ -45,7 +45,8 @@ final class CcSliderFill {
     /** 实测线性关系（格子 304px）：宽度 = 304 - padding*2。
      *  padding 40 -> 224px(原生16.7%)   padding 0 -> 304px(21.1%)
      *  目标 244px(16.9%, iOS 17.3%) -> padding 30px */
-    private static final int CELL_PAD_PX = 30;
+    /** 目标宽度：iOS 占屏 17.30% x 1440px = 249px */
+    private static final int TARGET_W_PX = 249;
 
     private static final boolean ENABLED = false;
 
@@ -98,37 +99,32 @@ final class CcSliderFill {
                     public void run() {
                         fill(v, name, sink);
                     }
-                }, 400);
+                }, 300);
                 return;
             }
-            // 只调格子的水平 padding。不要再改 lp.width —— 实测会被父级覆盖，
-            // 反而把宽度压到 184px，破坏「宽度 = 304 - padding*2」这个可靠关系。
-            View cell = v;
-            for (int i = 0; i < 5 && cell != null; i++) {
-                if (cell.getClass().getSimpleName().contains("GridItemContainer")) {
-                    break;
+            // 把自身及固定宽度的祖先都设成目标像素宽度
+            boolean changed = false;
+            View cur = v;
+            for (int i = 0; i < 4 && cur != null; i++) {
+                String cn = cur.getClass().getSimpleName();
+                if (cn.contains("GridItemContainer")) break;
+                ViewGroup.LayoutParams lp = cur.getLayoutParams();
+                if (lp != null && lp.width > 0 && lp.width != TARGET_W_PX) {
+                    int old = lp.width;
+                    lp.width = TARGET_W_PX;
+                    cur.setLayoutParams(lp);
+                    cur.requestLayout();
+                    changed = true;
+                    if (logCount++ < LOG_LIMIT) {
+                        sink.log(Log.INFO, TAG, shortName(name) + " " + cn
+                                + " lp.width " + old + " -> " + TARGET_W_PX);
+                    }
                 }
-                cell = (cell.getParent() instanceof View) ? (View) cell.getParent() : null;
+                cur = (cur.getParent() instanceof View) ? (View) cur.getParent() : null;
             }
-            if (cell == null || !cell.getClass().getSimpleName().contains("GridItemContainer")) {
-                if (logCount++ < LOG_LIMIT) {
-                    sink.log(Log.WARN, TAG, shortName(name) + " cell not found");
-                }
-                return;
-            }
-            if (cell.getPaddingLeft() == CELL_PAD_PX
-                    && cell.getPaddingRight() == CELL_PAD_PX) {
-                return;
-            }
-            int old = cell.getPaddingLeft();
-            cell.setPadding(CELL_PAD_PX, cell.getPaddingTop(),
-                    CELL_PAD_PX, cell.getPaddingBottom());
-            cell.requestLayout();
-            if (logCount++ < LOG_LIMIT) {
-                float d = v.getResources().getDisplayMetrics().density;
-                sink.log(Log.INFO, TAG, shortName(name) + " cell pad " + old
-                        + " -> " + CELL_PAD_PX + "px, expect width "
-                        + (cell.getWidth() - CELL_PAD_PX * 2) + "px");
+            if (!changed && logCount++ < LOG_LIMIT) {
+                sink.log(Log.INFO, TAG, shortName(name) + " already "
+                        + TARGET_W_PX + "px (self=" + v.getWidth() + ")");
             }
         } catch (Throwable t) {
             Safety.fail("slider-fill", t);

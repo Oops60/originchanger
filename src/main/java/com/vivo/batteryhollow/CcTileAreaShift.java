@@ -34,7 +34,7 @@ final class CcTileAreaShift {
     /** 磁贴区下移量 */
     private static final float SHIFT_DOWN_DP = 16f;
 
-    private static final boolean ENABLED = true;
+    private static final boolean ENABLED = false;
 
     private static final int LOG_LIMIT = 3;
     private static int logCount;

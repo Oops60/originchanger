@@ -384,6 +384,12 @@ final class PluginLoaderProbe {
                         use.log(priority, tag, msg);
                     }
                 });
+                CcSliderCapsuleProbe.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
                 CcSliderFill.install(api, cl, new CcBigCardCorner.LogSink() {
                     @Override
                     public void log(int priority, String tag, String msg) {

@@ -41,9 +41,9 @@ final class CcConnectCenter {
     private static final float SHIFT_DOWN_DP = 10f;
 
     /** 是否在每次布局后保持位移（RecyclerView 重排会重置 translationY） */
-    private static final boolean KEEP_ALIVE = true;
+    private static final boolean KEEP_ALIVE = false;
 
-    private static final boolean ENABLED = true;
+    private static final boolean ENABLED = false;
 
     private static final int LOG_LIMIT = 3;
     private static int logCount;
