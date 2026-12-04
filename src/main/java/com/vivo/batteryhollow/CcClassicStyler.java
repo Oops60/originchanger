@@ -78,15 +78,13 @@ final class CcClassicStyler {
 
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final LogSink sink) {
-        // 已停用：之前给磁贴叠了一层玻璃卡背景（setBackground + InsetDrawable），
-        // 属于在原生控制中心上"叠一层"，违背就地改造原则。磁贴回归系统原生外观，
-        // 本类不再挂钩子、不改颜色、不加层。
-        sink.log(Log.INFO, TAG, "CcClassicStyler DISABLED (去叠层，磁贴回归原生)");
-        return;
+        // 2026-12-04 启用：设计文档 §3.3 的 GLASS_CARD 就地改造（改原生 tile 自身
+        // background + 隐藏内层玻璃 bgView），图标/文字/布局全部保留原生。
+        // （此前"黑屏"是屏幕休眠导致的截图假象，非本改动所致。）
+        installImpl(xposed, pluginCl, sink);
     }
 
-    @SuppressWarnings("unused")
-    private static void install_disabled(final XposedInterface xposed, final ClassLoader pluginCl,
+    private static void installImpl(final XposedInterface xposed, final ClassLoader pluginCl,
                         final LogSink sink) {
         if (xposed == null || pluginCl == null) return;
         try {

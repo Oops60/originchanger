@@ -48,8 +48,8 @@ final class QsGlassStyler {
             "com.vivo.systemui.statusbar.panel.background.VivoDynamicBlurBg";
 
     /** 面板玻璃增强系数（对返回值数组整体放大；1 = 系统原样）
-     *  2026-12-04 上调 1.35→1.9：用户要更明显的 iOS 磨砂感 */
-    private static final float PANEL_BLUR_GAIN = 1.9f;
+     *  2026-12-04 回退 1.9→1.35：过度放大导致面板发虚 */
+    private static final float PANEL_BLUR_GAIN = 1.35f;
 
     /** P0-1 开关（可随时关掉回退系统原样，重装后生效） */
     private static final boolean PANEL_GLASS_ENABLED = true;
@@ -520,20 +520,22 @@ final class QsGlassStyler {
 
         Float blur = (Float) safeGet(fBlur, params);
         if (blur != null && blur > 0f) {
-            safeSet(fBlur, params, blur * 1.75f);   // 更实的奶玻璃
+            safeSet(fBlur, params, blur * 1.30f);   // 原值：1.75 会让卡片发糊
         }
 
         Float op1 = (Float) safeGet(fOp1, params);
         Float op2 = (Float) safeGet(fOp2, params);
         Float op3 = (Float) safeGet(fOp3, params);
-        float q = dark ? 0.62f : 0.55f;             // 蒙层更透，让壁纸透出（iOS 观感）
-        if (op1 != null) safeSet(fOp1, params, op1 * q);
-        if (op2 != null) safeSet(fOp2, params, op2 * q);
-        if (op3 != null) safeSet(fOp3, params, op3 * q);
+        // 2026-12-04 修正：「太透」是因为之前把蒙层压到 0.55/0.62。
+        // 现在改为在原生的基础上**加厚**，白色 veil 才站得住。
+        float q = dark ? 1.15f : 1.10f;
+        if (op1 != null) safeSet(fOp1, params, Math.min(op1 * q, 1f));
+        if (op2 != null) safeSet(fOp2, params, Math.min(op2 * q, 1f));
+        if (op3 != null) safeSet(fOp3, params, Math.min(op3 * q, 1f));
 
         Float fin = (Float) safeGet(fFin, params);
-        if (fin != null && fin < 0.96f) {
-            safeSet(fFin, params, Math.min(fin * 1.12f, 0.96f));
+        if (fin != null && fin < 0.98f) {
+            safeSet(fFin, params, Math.min(fin * 1.10f, 0.98f));
         }
 
         Float sat = (Float) safeGet(fSat, params);
