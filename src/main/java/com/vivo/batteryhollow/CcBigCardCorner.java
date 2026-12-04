@@ -5,7 +5,9 @@ import android.view.View;
 import android.view.ViewParent;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 
 import io.github.libxposed.api.XposedInterface;
 
@@ -63,7 +65,123 @@ final class CcBigCardCorner {
         void log(int priority, String tag, String msg);
     }
 
+    /** vivo 官方圆角回调接口（插件 dex） */
+    private static final String CLS_FILLET_PROVIDER =
+            "com.vivo.systemuiplugin.systemui.qs.utils.CustomFilletProvider";
+
+    /** 圆角档位提供者 */
+    private static final String CLS_PICKER =
+            "com.vivo.systemuiplugin.systemui.qs.external.VivoColorAndCornerPicker";
+
+    /** 插件内依赖注入容器（取 picker 单例用） */
+    private static final String CLS_LOCAL_DEP =
+            "com.vivo.systemuiplugin.LocalDependency";
+
+    /** 探针开关：只观察 vivo 何时回调 getRadius，不改变半径 */
+    private static final boolean PROBE_FILLET_PROVIDER = true;
+
+    /** 每个玻璃层最多记多少条探针日志 */
+    private static final int PROBE_LOG_LIMIT = 4;
+
+    private static int probeCount;
+    private static int probeFailCount;
+
     private CcBigCardCorner() {}
+
+    /**
+     * 读取 vivo 当前圆角档位对应的像素半径（系统默认值）。
+     *
+     * 链路（smali 实证）：
+     *   LocalDependency.sDependency.getDependencyInner(VivoColorAndCornerPicker.class)
+     *     → getTileClipRadiusValue()  → 6/18/25/31dp 之一
+     */
+    private static int systemClipRadiusPx(ClassLoader pluginCl) {
+        try {
+            Class<?> pickerCls = Class.forName(CLS_PICKER, false, pluginCl);
+            Class<?> ldCls = Class.forName(CLS_LOCAL_DEP, false, pluginCl);
+            Object ld = ldCls.getField("sDependency").get(null);
+            Object picker = ldCls.getMethod("getDependencyInner", Object.class)
+                    .invoke(ld, pickerCls);
+            Object r = pickerCls.getMethod("getTileClipRadiusValue").invoke(picker);
+            return (r instanceof Integer) ? (Integer) r : -1;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /**
+     * 探针：给每块玻璃装一个 CustomFilletProvider，观察 vivo 何时、以什么参数回调。
+     *
+     * vivo 的官方圆角回调接口（smali 实证）：
+     *   interface CustomFilletProvider { int getRadius(int filletLevel, View view); }
+     * 消费点：VivoEffectHelper 内 2 处，传入的是 getFilletLevel() 的档位值。
+     *
+     * ⚠ 本阶段只观察、不改变行为：返回值恒等于系统默认半径。
+     */
+    private static void installFilletProbe(final View glass, final ClassLoader pluginCl,
+                                           final LogSink sink) {
+        if (PROBE_FILLET_PROVIDER == false) return;
+        try {
+            final int defPx = systemClipRadiusPx(pluginCl);
+            if (defPx < 0) {
+                sink.log(Log.WARN, TAG, "fillet probe: 取不到系统圆角，跳过");
+                return;
+            }
+            final float density = glass.getResources().getDisplayMetrics().density;
+            final int targetPx = Math.round(TARGET_RADIUS_DP * density);
+            final int[] applied = {0};
+            Class<?> providerCls = Class.forName(CLS_FILLET_PROVIDER, false, pluginCl);
+            Object provider = Proxy.newProxyInstance(pluginCl, new Class<?>[]{providerCls},
+                    new InvocationHandler() {
+                        private int hits;
+
+                        @Override
+                        public Object invoke(Object proxy, Method method, Object[] args) {
+                            if ("getRadius".equals(method.getName())) {
+                                int level = (args != null && args.length > 0
+                                        && args[0] instanceof Integer) ? (Integer) args[0] : -999;
+                                View target = (args != null && args.length > 1
+                                        && args[1] instanceof View) ? (View) args[1] : null;
+                                if (hits++ < PROBE_LOG_LIMIT) {
+                                    sink.log(Log.INFO, TAG, "fillet probe: level=" + level
+                                            + " def=" + defPx
+                                            + " view=" + (target == null ? "null"
+                                                    : target.getClass().getSimpleName())
+                                            + " target=" + (target == null ? null
+                                                    : matchTarget(target))
+                                            + " outer=" + (target != null
+                                                    && isOuterMostGlass(target)));
+                                }
+                                // 只改「目标卡的最外层玻璃」，其余一律回系统默认值
+                                boolean isTarget = target != null
+                                        && matchTarget(target) != null
+                                        && isOuterMostGlass(target);
+                                if (!isTarget) return defPx;
+                                if (applied[0]++ == 0) {
+                                    sink.log(Log.INFO, TAG, "corner applied: "
+                                            + matchTarget(target) + " -> "
+                                            + TARGET_RADIUS_DP + "dp (was " + defPx + "px)");
+                                }
+                                return targetPx;
+                            }
+                            if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
+                            if ("equals".equals(method.getName())) return proxy == args[0];
+                            if ("toString".equals(method.getName())) return "BatteryHollowFilletProbe";
+                            return null;
+                        }
+                    });
+            glass.getClass().getMethod("setCustomFilletProvider", providerCls)
+                    .invoke(glass, provider);
+            if (probeCount++ == 0) {
+                sink.log(Log.INFO, TAG, "fillet probe installed on "
+                        + glass.getClass().getSimpleName() + ", def=" + defPx + "px");
+            }
+        } catch (Throwable t) {
+            if (probeFailCount++ < 3) {
+                sink.log(Log.WARN, TAG, "fillet probe skip: " + t);
+            }
+        }
+    }
 
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final LogSink sink) {
@@ -84,6 +202,8 @@ final class CcBigCardCorner {
                                 Object self = chain.getThisObject();
                                 if (self instanceof View) {
                                     final View v = (View) self;
+                                    // 装 vivo 官方圆角回调探针（先观察，不改行为）
+                                    installFilletProbe(v, pluginCl, sink);
                                     v.addOnAttachStateChangeListener(
                                             new View.OnAttachStateChangeListener() {
                                                 @Override
@@ -142,6 +262,8 @@ final class CcBigCardCorner {
                                 Object self = chain.getThisObject();
                                 if (self instanceof View) {
                                     final View v = (View) self;
+                                    // 装 vivo 官方圆角回调探针（先观察，不改行为）
+                                    installFilletProbe(v, pluginCl, sink);
                                     v.addOnAttachStateChangeListener(
                                             new View.OnAttachStateChangeListener() {
                                                 @Override
