@@ -1,0 +1,168 @@
+package com.vivo.batteryhollow;
+
+import android.util.Log;
+
+import java.lang.reflect.Method;
+
+import io.github.libxposed.api.XposedInterface;
+
+/**
+ * 控制中心网格尺寸调校。
+ *
+ * 为什么从 QsUtils 的尺寸入口下手：
+ * vivo 的网格几何全部来自 dimen 资源，且统一经 QsUtils 取值。在出口处按 resId
+ * 返回定制值，等于让 vivo 自己用新尺寸重算布局 —— 编辑态的占位/拖拽/交换也由
+ * vivo 自己算，于是与普通态天然一致，不会跳变。
+ *
+ * 必须同时 hook 三个入口，否则一定跳变（smali 实证）：
+ *   普通态 VivoQSContainerAdapter$GridViewHolder  -> getFixedDimensionPixelOffset(0x77071f56)
+ *   编辑态 VivoQSConnectGroupEditView$GridAdapter -> getFixedDimensionPixelSize  (0x77071f56)
+ * 只接 Offset 会让编辑态仍读原值，长按瞬间布局跳变。
+ *
+ * vivo 网格资源原生值（res/values/dimens.xml）：
+ *   grid_h_spacing 20dp、grid_v_spacing 6dp
+ *   grid_inset_h -6dp、inset_top 22dp、inset_bottom 11dp
+ */
+final class CcGridTuner {
+
+    private static final String TAG = "CcGridTuner";
+
+    private static final String CLS_QS_UTILS =
+            "com.vivo.systemuiplugin.systemui.qs.utils.QsUtils";
+
+    static final int RES_GRID_H_SPACING    = 0x77071f55;
+    static final int RES_GRID_V_SPACING    = 0x77071f56;
+    static final int RES_GRID_INSET_BOTTOM = 0x77071f57;
+    static final int RES_GRID_INSET_H      = 0x77071f58;
+    static final int RES_GRID_INSET_TOP    = 0x77071f59;
+
+    /** 目标磁贴间隔（原生 6dp -> 10dp） */
+    private static final float GRID_SPACING_DP = 10f;
+
+    private static final boolean PASSTHROUGH = false;
+
+    private static final int LOG_LIMIT = 30;
+    private static int logCount;
+
+    private CcGridTuner() {}
+
+    static void install(final XposedInterface xposed, final ClassLoader pluginCl,
+                        final CcBigCardCorner.LogSink sink) {
+        if (xposed == null || pluginCl == null) return;
+        int hooked = 0;
+        try {
+            Class<?> cls = Class.forName(CLS_QS_UTILS, false, pluginCl);
+            hooked += hookInt(xposed, cls, "getFixedDimensionPixelOffset", sink);
+            hooked += hookInt(xposed, cls, "getFixedDimensionPixelSize", sink);
+            hooked += hookFloat(xposed, cls, "getFixedDimension", sink);
+            sink.log(Log.INFO, TAG, "CcGridTuner installed, hooked=" + hooked
+                    + " spacing=" + GRID_SPACING_DP + "dp"
+                    + (PASSTHROUGH ? " [passthrough]" : ""));
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "CcGridTuner install skip: " + t);
+        }
+    }
+
+    private static int hookInt(final XposedInterface xposed, final Class<?> cls,
+                               final String name, final CcBigCardCorner.LogSink sink) {
+        try {
+            final Method m = cls.getDeclaredMethod(name, int.class);
+            m.setAccessible(true);
+            xposed.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object r = chain.proceed();
+                    try {
+                        if (!(r instanceof Integer)) return r;
+                        Object a0 = chain.getArg(0);
+                        if (!(a0 instanceof Integer)) return r;
+                        int resId = (Integer) a0;
+                        int orig = (Integer) r;
+                        int out = PASSTHROUGH ? orig : tunedPx(resId, orig);
+                        logOnce(sink, name, resId, orig, out);
+                        return (out != orig) ? (Object) out : r;
+                    } catch (Throwable t) {
+                        Safety.fail("grid-tune-int", t);
+                    }
+                    return r;
+                }
+            });
+            return 1;
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "hook " + name + " skip: " + t);
+            return 0;
+        }
+    }
+
+    private static int hookFloat(final XposedInterface xposed, final Class<?> cls,
+                                 final String name, final CcBigCardCorner.LogSink sink) {
+        try {
+            final Method m = cls.getDeclaredMethod(name, int.class);
+            m.setAccessible(true);
+            xposed.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object r = chain.proceed();
+                    try {
+                        if (!(r instanceof Float)) return r;
+                        Object a0 = chain.getArg(0);
+                        if (!(a0 instanceof Integer)) return r;
+                        if (PASSTHROUGH) return r;
+                        int resId = (Integer) a0;
+                        float orig = (Float) r;
+                        int origPx = Math.round(orig);
+                        int outPx = tunedPx(resId, origPx);
+                        if (outPx == origPx) return r;
+                        logOnce(sink, name, resId, origPx, outPx);
+                        return (Object) ((float) outPx);
+                    } catch (Throwable t) {
+                        Safety.fail("grid-tune-float", t);
+                    }
+                    return r;
+                }
+            });
+            return 1;
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "hook " + name + " skip: " + t);
+            return 0;
+        }
+    }
+
+    private static void logOnce(CcBigCardCorner.LogSink sink, String method,
+                                int resId, int orig, int out) {
+        String name = nameOf(resId);
+        if (name == null || logCount >= LOG_LIMIT) return;
+        logCount++;
+        sink.log(Log.INFO, TAG, method + " " + name + " " + orig + "px -> " + out + "px"
+                + " caller=" + callerOf());
+    }
+
+    private static String callerOf() {
+        for (StackTraceElement e : Thread.currentThread().getStackTrace()) {
+            String c = e.getClassName();
+            if (c.contains("CcGridTuner")) continue;
+            if (c.startsWith("java.") || c.startsWith("io.github.libxposed")) continue;
+            if (c.startsWith("de.robv")) continue;
+            return c.substring(c.lastIndexOf('.') + 1) + "." + e.getMethodName();
+        }
+        return "?";
+    }
+
+    private static String nameOf(int resId) {
+        switch (resId) {
+            case RES_GRID_H_SPACING: return "grid_h_spacing";
+            case RES_GRID_V_SPACING: return "grid_v_spacing";
+            case RES_GRID_INSET_BOTTOM: return "grid_inset_bottom";
+            case RES_GRID_INSET_H: return "grid_inset_h";
+            case RES_GRID_INSET_TOP: return "grid_inset_top";
+            default: return null;
+        }
+    }
+
+    private static int tunedPx(int resId, int origPx) {
+        if (resId != RES_GRID_V_SPACING) return origPx;
+        float density = origPx / 6f;
+        if (density < 0.5f || density > 8f) return origPx;
+        return Math.round(GRID_SPACING_DP * density);
+    }
+}

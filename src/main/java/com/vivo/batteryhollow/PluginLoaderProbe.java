@@ -367,6 +367,21 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcBigCardCorner install failed: " + t);
         }
+        // 网格尺寸调校：hook QsUtils.getFixedDimensionPixelOffset
+        // 第一阶段为 passthrough（只观察不改值），确认零副作用后再逐个参数调。
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcGridTuner.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcGridTuner install failed: " + t);
+        }
         // 阶段①②③ iOS 自绘 hook 独立开关：
         // ⚠ 2026-12-03 对照实验结论：三 hook 全禁用时 CC 恢复全原生（用户确认）→ 空白是它们造成的。
         //   标准磁贴网格开磁贴 hook 时正常（图标都对），故磁贴 hook 无辜；
