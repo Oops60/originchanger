@@ -39,6 +39,12 @@ final class CcGridTuner {
     /** 目标磁贴间隔（原生 6dp -> 10dp） */
     private static final float GRID_SPACING_DP = 10f;
 
+    /** 目标横向间距（原生 20dp -> 14dp） */
+    private static final float GRID_H_SPACING_DP = 14f;
+
+    /** 目标左右内缩（原生 -6dp -> +4dp，让面板有 iOS 那样的留白） */
+    private static final float GRID_INSET_H_DP = 0f;
+
     private static final boolean PASSTHROUGH = false;
 
     private static final int LOG_LIMIT = 30;
@@ -160,9 +166,22 @@ final class CcGridTuner {
     }
 
     private static int tunedPx(int resId, int origPx) {
-        if (resId != RES_GRID_V_SPACING) return origPx;
-        float density = origPx / 6f;
-        if (density < 0.5f || density > 8f) return origPx;
-        return Math.round(GRID_SPACING_DP * density);
+        float density;
+        if (resId == RES_GRID_V_SPACING) {
+            density = origPx / 6f;          // 原生 6dp
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(GRID_SPACING_DP * density);
+        }
+        if (resId == RES_GRID_H_SPACING) {
+            density = origPx / 20f;         // 原生 20dp
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(GRID_H_SPACING_DP * density);
+        }
+        if (resId == RES_GRID_INSET_H) {
+            density = origPx / -6f;         // 原生 -6dp
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(GRID_INSET_H_DP * density);
+        }
+        return origPx;
     }
 }
