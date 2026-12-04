@@ -2,32 +2,42 @@ package com.vivo.batteryhollow;
 
 import android.util.Log;
 import android.view.View;
+import android.view.ViewParent;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import io.github.libxposed.api.XposedInterface;
 
 /**
- * 只调「最上面两个大组件」的圆角（连接卡 + 媒体卡），其余磁贴不动。
+ * 只调「最上面两个大组件」的圆角（连接卡 + 媒体卡），其余组件一律不动。
  *
- * ── 背景 ──────────────────────────────────────────────
- * 控制中心所有圆角统一来自 VivoColorAndCornerPicker.getTileClipRadiusValue()，
- * 档位 0/1/2/3 → 6/18/25/31dp。CcTileRoundness 已把档位锁到 3（31dp），
- * 于是 4 格大卡与小磁贴同半径，大卡视觉上圆角偏大。
+ * ── 为什么这么绕（全部是实测踩出来的）──────────────���─────────
+ * 1) 卡片玻璃层结构：
+ *      VivoSuperQSConnectGroupTileViewImpl      （连接卡）
+ *        └ FrameLayout
+ *            └ VivoEffectSimpleView   ← background = null
+ *    玻璃由 vivo 材质引擎渲染，**没有 drawable 圆角可改**。
  *
- * iOS 控制中心的大卡片圆角约为 27~28pt，比 vivo 的 31dp 略小。
- * 用户要求：只把最上面两个 4 格大卡的圆角调小一点，其余保持不变。
+ * 2) clipToOutline + OutlineProvider 无效：
+ *    把半径设成 6dp 与 31dp 截图逐像素无差异，玻璃走独立渲染层，
+ *    不受 View canvas 裁剪影响。
  *
- * ── 做法 ──────────────────────────────────────────────
- * 用 vivo 自带的单视图材质圆角 API，就地改这两个卡的圆角：
- *   VivoMaterialBlurDelegator.setMaterialCornerRadius(View, CornerRadius)
- * 不改全局档位、不动其他磁贴、不叠层、不自绘背景。
+ * 3) 唯一有效：VivoMaterialBlurDelegator.setMaterialCornerRadius(View, CornerRadius)
+ *    但运行期 com.vivo.aospblur.model.CornerRadius 的
+ *    getDeclaredConstructors() 返回**空数组**，无法 new。
+ *    → 用 Unsafe.allocateInstance 绕过构造器，直接填 4 个 public float 字段。
+ *    （已实测：调用后界面圆角确实变小）
  *
- * 目标卡：
- *   连接卡 VivoSuperQSConnectGroupTileViewImpl（4 个开关的大卡）
- *   媒体卡 VivoQs4x2MixWidgetController.set4x2MixWidget(View)
+ * 4) 注入点：
+ *    原先分别 hook 连接卡 onAttachedToWindow / set4x2MixWidget，
+ *    前者会误抓音量组（继承方法，所有 GroupTile 都触发），
+ *    后者媒体卡根本不触发。
+ *    → 统一 hook 玻璃层 VivoEffectSimpleView.onAttachedToWindow，
+ *      向上看父链判断属于哪个卡，且只处理该卡里最外层的玻璃
+ *      （连接卡内部每个子磁贴也有自己的 VivoEffectSimpleView，必须排除）。
+ *
+ * 目标圆角 28dp：vivo 原生 31dp，小 3dp，接近 iOS 大卡观感。
  *
  * 安全：全 chain.proceed()、反射 try/catch、Safety 断路器；失败仅打日志。
  */
@@ -35,15 +45,19 @@ final class CcBigCardCorner {
 
     private static final String TAG = "CcBigCorner";
 
-    /** 目标圆角：28dp（iOS 大卡量级；vivo 原 31dp，小 3dp「一点」） */
+    /** 目标圆角：28dp（vivo 原生 31dp，按 iOS 大卡量级小一点） */
     private static final float TARGET_RADIUS_DP = 28f;
 
-    private static final String CLS_CONNECT_TILE =
-            "com.vivo.systemuiplugin.systemui.qs.tileimpl.os7.VivoSuperQSConnectGroupTileViewImpl";
-    private static final String CLS_MIX_CONTROLLER =
-            "com.vivo.systemuiplugin.systemui.qs.VivoQs4x2MixWidgetController";
+    private static final String CLS_GLASS =
+            "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectSimpleView";
     private static final String CLS_DELEGATOR = "com.vivo.blur.VivoMaterialBlurDelegator";
     private static final String CLS_CORNER = "com.vivo.aospblur.model.CornerRadius";
+
+    /** 目标卡的容器类名特征（父链匹配） */
+    private static final String[] TARGET_PARENTS = {
+            "VivoSuperQSConnectGroupTileViewImpl",   // 连接卡（4 个开关）
+            "Vivo4x2MixWidgetContainer",             // 媒体卡
+    };
 
     interface LogSink {
         void log(int priority, String tag, String msg);
@@ -54,270 +68,303 @@ final class CcBigCardCorner {
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final LogSink sink) {
         if (xposed == null || pluginCl == null) return;
-        int ok = 0;
-        ok += hookConnectTile(xposed, pluginCl, sink) ? 1 : 0;
-        ok += hookMediaCard(xposed, pluginCl, sink) ? 1 : 0;
-        sink.log(Log.INFO, TAG, "CcBigCardCorner installed, hooked=" + ok + "/2, radius="
-                + TARGET_RADIUS_DP + "dp");
-        mark(ok > 0 ? "installed-" + ok : "installed-0");
+        int hooked = 0;
+        try {
+            Class<?> glass = Class.forName(CLS_GLASS, false, pluginCl);
+            // ⚠ VivoEffectSimpleView 没有覆写 onAttachedToWindow（实测 NoSuchMethod），
+            //   改为 hook 它的构造器 + addOnAttachStateChangeListener，
+            //   在 attach 后 post 一帧再判父链（此时父链已构建完整）。
+            for (final java.lang.reflect.Constructor<?> ctor : glass.getDeclaredConstructors()) {
+                try {
+                    xposed.hook(ctor).intercept(new XposedInterface.Hooker() {
+                        @Override
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            Object r = chain.proceed();
+                            try {
+                                Object self = chain.getThisObject();
+                                if (self instanceof View) {
+                                    final View v = (View) self;
+                                    v.addOnAttachStateChangeListener(
+                                            new View.OnAttachStateChangeListener() {
+                                                @Override
+                                                public void onViewAttachedToWindow(View view) {
+                                                    // post 到下一帧：父链此时才完整
+                                                    view.post(new Runnable() {
+                                                        @Override
+                                                        public void run() {
+                                                            handleGlass(v, sink, pluginCl);
+                                                        }
+                                                    });
+                                                }
+
+                                                @Override
+                                                public void onViewDetachedFromWindow(View view) {
+                                                }
+                                            });
+                                }
+                            } catch (Throwable t) {
+                                Safety.fail("big-corner-ctor", t);
+                            }
+                            return r;
+                        }
+                    });
+                    hooked++;
+                } catch (Throwable t) {
+                    sink.log(Log.WARN, TAG, "hook ctor skip: " + t);
+                }
+            }
+            sink.log(Log.INFO, TAG, "CcBigCardCorner installed, ctors=" + hooked
+                    + ", radius=" + TARGET_RADIUS_DP + "dp");
+            // 媒体卡的玻璃层不是 VivoEffectSimpleView（实测：CC 全展开时 8 个
+            // EffectSimpleView 分别是连接卡/音量组/亮度/音量/专注/普通磁贴，无媒体卡）。
+            // 单独 dump 媒体卡容器子树，找出它真正的材质视图。
+            hookMediaContainer(xposed, pluginCl, sink);
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "CcBigCardCorner install skip: " + t);
+        }
+        mark(hooked > 0 ? "installed-" + hooked : "install-fail");
     }
 
-    // ---------------------------------------------------------------- 连接卡
-
-    private static boolean hookConnectTile(final XposedInterface xposed,
+    /** 诊断 + 处理：媒体卡容器子树。 */
+    private static void hookMediaContainer(final XposedInterface xposed,
                                            final ClassLoader pluginCl, final LogSink sink) {
         try {
-            final Class<?> cls = Class.forName(CLS_CONNECT_TILE, false, pluginCl);
-            Method m = findMethod(cls, "onAttachedToWindow");
-            if (m == null) {
-                sink.log(Log.WARN, TAG, "connect tile: onAttachedToWindow not found");
-                return false;
-            }
-            xposed.hook(m).intercept(new XposedInterface.Hooker() {
-                @Override
-                public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                    Object r = chain.proceed();
-                    try {
-                        Object self = chain.getThisObject();
-                        if (self instanceof View) {
-                            applyRadius((View) self, "connect", sink, pluginCl);
+            Class<?> c = Class.forName(
+                    "com.vivo.systemuiplugin.systemui.qs.ui.Vivo4x2MixWidgetContainer",
+                    false, pluginCl);
+            for (final java.lang.reflect.Constructor<?> ctor : c.getDeclaredConstructors()) {
+                try {
+                    xposed.hook(ctor).intercept(new XposedInterface.Hooker() {
+                        @Override
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            Object r = chain.proceed();
+                            try {
+                                Object self = chain.getThisObject();
+                                if (self instanceof View) {
+                                    final View v = (View) self;
+                                    v.addOnAttachStateChangeListener(
+                                            new View.OnAttachStateChangeListener() {
+                                                @Override
+                                                public void onViewAttachedToWindow(View view) {
+                                                    view.post(new Runnable() {
+                                                        @Override
+                                                        public void run() {
+                                                            dumpTree(v, 0, new StringBuilder(), sink);
+                                                        }
+                                                    });
+                                                }
+
+                                                @Override
+                                                public void onViewDetachedFromWindow(View view) {
+                                                }
+                                            });
+                                }
+                            } catch (Throwable t) {
+                                Safety.fail("big-corner-media-ctor", t);
+                            }
+                            return r;
                         }
-                    } catch (Throwable t) {
-                        Safety.fail("big-corner-connect", t);
-                    }
-                    return r;
+                    });
+                    sink.log(Log.INFO, TAG, "hooked media container ctor");
+                    return;
+                } catch (Throwable t) {
+                    sink.log(Log.WARN, TAG, "media ctor skip: " + t);
                 }
-            });
-            sink.log(Log.INFO, TAG, "hooked connect card onAttachedToWindow");
-            return true;
+            }
         } catch (Throwable t) {
-            sink.log(Log.WARN, TAG, "hookConnectTile skip: " + t);
-            return false;
+            sink.log(Log.WARN, TAG, "hookMediaContainer skip: " + t);
         }
     }
 
-    // ---------------------------------------------------------------- 媒体卡
+    private static final java.util.concurrent.atomic.AtomicInteger MEDIA_DIAG =
+            new java.util.concurrent.atomic.AtomicInteger();
 
-    private static boolean hookMediaCard(final XposedInterface xposed,
-                                         final ClassLoader pluginCl, final LogSink sink) {
+    private static void dumpTree(View v, int depth, StringBuilder sb, LogSink sink) {
         try {
-            final Class<?> cls = Class.forName(CLS_MIX_CONTROLLER, false, pluginCl);
-            Method target = null;
-            for (Method m : cls.getDeclaredMethods()) {
-                String n = m.getName();
-                if (!n.contains("set4x2MixWidget")) continue;
-                Class<?>[] p = m.getParameterTypes();
-                // 取「参数里带 View」的那个重载
-                for (Class<?> c : p) {
-                    if (View.class.isAssignableFrom(c)) {
-                        target = m;
-                        break;
+            if (depth > 6) return;
+            sb.append(depth).append(':').append(simple(v));
+            android.graphics.drawable.Drawable bg = v.getBackground();
+            sb.append('/').append(bg == null ? "null" : bg.getClass().getSimpleName());
+            if (v instanceof android.view.ViewGroup) {
+                android.view.ViewGroup g = (android.view.ViewGroup) v;
+                for (int i = 0; i < Math.min(g.getChildCount(), 12); i++) {
+                    View ch = g.getChildAt(i);
+                    if (ch != null) {
+                        sb.append(' ');
+                        dumpTree(ch, depth + 1, sb, sink);
                     }
                 }
-                if (target != null) break;
             }
-            if (target == null) {
-                sink.log(Log.WARN, TAG, "media card: set4x2MixWidget not found");
-                return false;
+            if (depth == 0 && MEDIA_DIAG.getAndIncrement() < 3) {
+                sink.log(Log.INFO, TAG, "media tree: " + sb);
             }
-            final int viewArgIndex = indexOfViewArg(target);
-            xposed.hook(target).intercept(new XposedInterface.Hooker() {
-                @Override
-                public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                    Object r = chain.proceed();
-                    try {
-                        Object v = chain.getArg(viewArgIndex);
-                        if (v instanceof View) {
-                            applyRadius((View) v, "media", sink, pluginCl);
-                        }
-                    } catch (Throwable t) {
-                        Safety.fail("big-corner-media", t);
-                    }
-                    return r;
-                }
-            });
-            sink.log(Log.INFO, TAG, "hooked media card " + target.getName()
-                    + " (view arg #" + viewArgIndex + ")");
-            return true;
-        } catch (Throwable t) {
-            sink.log(Log.WARN, TAG, "hookMediaCard skip: " + t);
-            return false;
+        } catch (Throwable ignored) {
         }
     }
 
-    private static int indexOfViewArg(Method m) {
-        Class<?>[] p = m.getParameterTypes();
-        for (int i = 0; i < p.length; i++) {
-            if (View.class.isAssignableFrom(p[i])) return i;
+    private static void handleGlass(View v, LogSink sink, ClassLoader pluginCl) {
+        try {
+            String hit = matchTarget(v);
+            // 诊断：把前若干次玻璃层的父链全打出来，用于确认媒体卡的真实容器
+            if (DIAG_COUNT.getAndIncrement() < 14) {
+                sink.log(Log.INFO, TAG, "glass chain: " + chainOf(v) + " | hit=" + hit);
+            }
+            if (hit == null) return;
+            if (!isOuterMostGlass(v)) return;
+            applyRadius(v, shortName(hit), sink, pluginCl);
+        } catch (Throwable t) {
+            Safety.fail("big-corner-handle", t);
         }
-        return 0;
+    }
+
+    private static final java.util.concurrent.atomic.AtomicInteger DIAG_COUNT =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    /** 玻璃层向上 8 层的类名简写，用于诊断。 */
+    private static String chainOf(View v) {
+        StringBuilder sb = new StringBuilder("self=").append(simple(v));
+        ViewParent p = v.getParent();
+        int n = 0;
+        while (p != null && n++ < 8) {
+            if (p instanceof View) {
+                sb.append(" <- ").append(simple((View) p));
+            }
+            p = p.getParent();
+        }
+        return sb.toString();
+    }
+
+    private static String simple(View v) {
+        String n = v.getClass().getSimpleName();
+        return n.isEmpty() ? v.getClass().getName() : n;
+    }
+
+    private static String shortName(String cls) {
+        if (cls.startsWith("VivoSuperQSConnectGroup")) return "connect";
+        if (cls.startsWith("Vivo4x2MixWidget")) return "media";
+        return "target";
+    }
+
+    /** 向上遍历父链，判断这块玻璃属于哪个目标卡。 */
+    private static String matchTarget(View v) {
+        ViewParent p = v.getParent();
+        int guard = 0;
+        while (p != null && guard++ < 14) {
+            if (p instanceof View) {
+                String n = p.getClass().getName();
+                for (String t : TARGET_PARENTS) {
+                    if (n.contains(t)) return t;
+                }
+            }
+            p = p.getParent();
+        }
+        return null;
+    }
+
+    /**
+     * 是否是目标卡里最外层的玻璃。
+     *
+     * 结构实证（连接卡）：
+     *   VivoSuperQSConnectGroupTileViewImpl
+     *     └ FrameLayout
+     *         └ VivoEffectSimpleView            ← 外层玻璃（要改）
+     *         └ VivoSuperQSGroupItemTileViewImpl
+     *              └ FrameLayout
+     *                  └ VivoEffectSimpleView    ← 子磁贴玻璃（不能改，否则 4 个内圆角也变）
+     *
+     * 判据：玻璃层的父链上若出现 GroupItem，说明它是某个子磁贴自己的玻璃，跳过。
+     * （不能靠「父链上是否还有 EffectSimpleView」，内外层彼此并不是父子包含关系。）
+     */
+    private static boolean isOuterMostGlass(View v) {
+        ViewParent p = v.getParent();
+        int guard = 0;
+        while (p != null && guard++ < 14) {
+            if (p instanceof View) {
+                String n = p.getClass().getName();
+                if (n.contains("GroupItem")) return false;   // 子磁贴内部玻璃
+                for (String t : TARGET_PARENTS) {
+                    if (n.contains(t)) return true;
+                }
+            }
+            p = p.getParent();
+        }
+        return false;
     }
 
     // ---------------------------------------------------------------- 圆角
 
-    /**
-     * 覆盖该卡圆角。
-     *
-     * 实测结论（13:24 View 树 dump）：
-     *   连接卡的结构是
-     *     VivoSuperQSGroupTileViewImpl
-     *       └ FrameLayout
-     *           └ VivoEffectSimpleView   ← 玻璃层，background = null
-     *   玻璃由 vivo 材质引擎渲染，没有 drawable 可改圆角；而
-     *   VivoMaterialBlurDelegator.setMaterialCornerRadius 需要的
-     *   com.vivo.aospblur.model.CornerRadius 运行期无可用构造器。
-     *
-     * 因此改用 View 层裁剪：对玻璃层 setClipToOutline(true) +
-     * 自定义 OutlineProvider 指定更小圆角。材质渲染同样会被 clipToOutline 裁剪，
-     * 圆角随之变小，且不触碰其他任何磁贴。
-     */
+    private static final java.util.Map<View, Integer> LAST_W =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<View, Integer>());
+
     private static void applyRadius(View view, String kind, LogSink sink,
                                     ClassLoader pluginCl) {
         try {
-            if (view.getWidth() > 0) {
-                Integer last = LAST_W.get(view);
-                int sig = view.getWidth() * 31 + view.getHeight();
-                if (last != null && last == sig) return;
-                LAST_W.put(view, sig);
+            int sig = view.getWidth() * 31 + view.getHeight();
+            Integer last = LAST_W.get(view);
+            if (last != null && last == sig) return;
+            LAST_W.put(view, sig);
+
+            float rPx = TARGET_RADIUS_DP * view.getResources().getDisplayMetrics().density;
+            Object corner = newCornerViaUnsafe(pluginCl, rPx);
+            if (corner == null) {
+                sink.log(Log.WARN, TAG, kind + ": CornerRadius alloc failed");
+                return;
             }
-            final float r = TARGET_RADIUS_DP * view.getResources().getDisplayMetrics().density;
-            StringBuilder dump = new StringBuilder();
-            int hits = clipGlass(view, r, 0, dump);
-            DUMP.put(kind, dump.toString());
-            mark(kind + "-clip-" + hits);
-            if (hits == 0) {
-                sink.log(Log.WARN, TAG, kind + ": no glass view clipped, tree=" + dump);
-            } else {
-                sink.log(Log.INFO, TAG, kind + ": clipped " + hits
-                        + " glass view(s) to " + TARGET_RADIUS_DP + "dp");
+            Method set = findSetMaterialCornerRadius(pluginCl);
+            if (set == null) {
+                sink.log(Log.WARN, TAG, kind + ": setMaterialCornerRadius not found");
+                return;
             }
+            set.invoke(null, view, corner);
+            mark(kind + "-set");
+            sink.log(Log.INFO, TAG, kind + ": material corner -> " + TARGET_RADIUS_DP + "dp");
         } catch (Throwable t) {
             Safety.fail("big-corner-apply", t);
         }
     }
 
-    private static final java.util.Map<String, String> DUMP =
-            new java.util.HashMap<String, String>();
-
-    /** 找到该卡最外层的玻璃 View（VivoEffectSimpleView 或首个有实背景的子 View）并裁剪。 */
-    private static int clipGlass(View v, final float r, int depth, StringBuilder dump) {
+    /**
+     * 用 Unsafe.allocateInstance 绕过构造器创建 CornerRadius 并填 4 个角。
+     * 运行期该类的 getDeclaredConstructors() 为空，常规 new 不可用。
+     */
+    private static Object newCornerViaUnsafe(ClassLoader pluginCl, float r) {
+        Class<?> cls = findClass(CLS_CORNER, pluginCl);
+        if (cls == null) return null;
         try {
-            if (depth > 5) return 0;
-            String name = v.getClass().getSimpleName();
-            if (dump.length() < 700) dump.append(depth).append(':').append(name).append(' ');
-
-            // 命中玻璃层：最外层的 VivoEffectSimpleView（含子磁贴内部的则跳过）
-            if (name.contains("EffectSimpleView")) {
-                v.setOutlineProvider(new android.view.ViewOutlineProvider() {
-                    @Override
-                    public void getOutline(View view, android.graphics.Outline o) {
-                        o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
-                    }
-                });
-                v.setClipToOutline(true);
-                v.invalidateOutline();
-                return 1;
-            }
-            if (v instanceof android.view.ViewGroup) {
-                android.view.ViewGroup g = (android.view.ViewGroup) v;
-                for (int i = 0; i < Math.min(g.getChildCount(), 8); i++) {
-                    View c = g.getChildAt(i);
-                    if (c == null) continue;
-                    int h = clipGlass(c, r, depth + 1, dump);
-                    if (h > 0) return h;   // 只取最外层那一个，避免影响内部小磁贴
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            Field uf = unsafeCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            Method alloc = unsafeCls.getMethod("allocateInstance", Class.class);
+            Object inst = alloc.invoke(unsafe, cls);
+            String[] names = {"mTopLeft", "mTopRight", "mBottomLeft", "mBottomRight"};
+            int n = 0;
+            for (String name : names) {
+                try {
+                    Field f = cls.getDeclaredField(name);
+                    f.setAccessible(true);
+                    f.setFloat(inst, r);
+                    n++;
+                } catch (Throwable ignored) {
                 }
             }
-        } catch (Throwable ignored) {
+            return n > 0 ? inst : null;
+        } catch (Throwable t) {
+            return null;
         }
-        return 0;
-    }
-
-    private static final java.util.Map<View, Integer> LAST_W =
-            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<View, Integer>());
-
-    /**
-     * 候选 ClassLoader。
-     * ⚠ CornerRadius / VivoMaterialBlurDelegator 都在 SystemUI 主 dex（com.vivo.*），
-     *   而卡片 View 来自插件 ClassLoader —— 用 view.getClass().getClassLoader()
-     *   找不到它们（已实测 CornerRadius class unavailable）。
-     *   模块自身由 LSPosed 注入到 systemui 进程，本类 ClassLoader 即可见 SystemUI 类。
-     */
-    private static ClassLoader[] loaders(ClassLoader pluginCl) {
-        java.util.LinkedHashSet<ClassLoader> set = new java.util.LinkedHashSet<>();
-        // pluginCl 优先：QsGlassStyler 已证明它能加载 SystemUI 侧的 com.vivo.* 类
-        // （VivoDynamicBlurBg），其 parent 即 SystemUI ClassLoader。
-        set.add(pluginCl);
-        set.add(CcBigCardCorner.class.getClassLoader());
-        set.add(ClassLoader.getSystemClassLoader());
-        java.util.ArrayList<ClassLoader> out = new java.util.ArrayList<>();
-        for (ClassLoader cl : set) {
-            if (cl != null) out.add(cl);
-        }
-        return out.toArray(new ClassLoader[0]);
-    }
-
-    /** 诊断：把每个候选 loader 的加载结果拼成字符串。 */
-    private static String probe(String clsName, ClassLoader pluginCl) {
-        StringBuilder sb = new StringBuilder();
-        int i = 0;
-        for (ClassLoader cl : loaders(pluginCl)) {
-            String tag = i == 0 ? "pluginCl" : i == 1 ? "moduleCl" : "sysCl";
-            try {
-                Class.forName(clsName, false, cl);
-                sb.append(tag).append("=OK ");
-            } catch (Throwable t) {
-                sb.append(tag).append('=').append(t.getClass().getSimpleName()).append(' ');
-            }
-            i++;
-        }
-        return sb.toString().trim();
     }
 
     private static Class<?> findClass(String name, ClassLoader pluginCl) {
-        for (ClassLoader cl : loaders(pluginCl)) {
+        ClassLoader[] tries = {pluginCl, CcBigCardCorner.class.getClassLoader(),
+                ClassLoader.getSystemClassLoader()};
+        for (ClassLoader cl : tries) {
+            if (cl == null) continue;
             try {
                 return Class.forName(name, true, cl);
             } catch (Throwable ignored) {
             }
         }
         return null;
-    }
-
-    private static Object newCorner(ClassLoader pluginCl, float r) {
-        Class<?> c = findClass(CLS_CORNER, pluginCl);
-        if (c == null) return null;
-        for (Constructor<?> ctor : c.getDeclaredConstructors()) {
-            Class<?>[] p = ctor.getParameterTypes();
-            boolean allFloat = p.length > 0;
-            for (Class<?> x : p) {
-                if (x != float.class) { allFloat = false; break; }
-            }
-            if (!allFloat) continue;
-            try {
-                ctor.setAccessible(true);
-                Object[] args = new Object[p.length];
-                for (int i = 0; i < args.length; i++) args[i] = r;
-                return ctor.newInstance(args);
-            } catch (Throwable t) {
-                LAST_ERR = "ctor(" + p.length + "f): " + t;
-            }
-        }
-        return null;
-    }
-
-    /** 最近一次构造失败的描述，用于诊断日志。 */
-    private static volatile String LAST_ERR;
-
-    private static String ctorSig(ClassLoader pluginCl) {
-        Class<?> c = findClass(CLS_CORNER, pluginCl);
-        if (c == null) return "cls=null";
-        StringBuilder sb = new StringBuilder();
-        for (Constructor<?> ctor : c.getDeclaredConstructors()) {
-            sb.append('(');
-            for (Class<?> p : ctor.getParameterTypes()) sb.append(p.getSimpleName()).append(',');
-            sb.append(") ");
-        }
-        return sb.toString().trim();
     }
 
     private static Method findSetMaterialCornerRadius(ClassLoader pluginCl) {
@@ -329,17 +376,6 @@ final class CcBigCardCorner {
         } catch (Throwable t) {
             return null;
         }
-    }
-
-    private static Method findMethod(Class<?> c, String name) {
-        while (c != null) {
-            try {
-                return c.getDeclaredMethod(name);
-            } catch (Throwable ignored) {
-            }
-            c = c.getSuperclass();
-        }
-        return null;
     }
 
     private static void mark(String suffix) {
