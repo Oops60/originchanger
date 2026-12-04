@@ -81,7 +81,7 @@ final class CcBigCardCorner {
     private static final boolean PROBE_FILLET_PROVIDER = true;
 
     /** 每个玻璃层最多记多少条探针日志 */
-    private static final int PROBE_LOG_LIMIT = 4;
+    private static final int PROBE_LOG_LIMIT = 0;
 
     /** 媒体卡相关的 View 类（插件 vivoqscenter.view 包） */
     private static final String[] MEDIA_CLASSES = {
@@ -92,7 +92,7 @@ final class CcBigCardCorner {
     private static volatile int mediaProbed;
 
     /** 媒体卡探针最多抓几次 */
-    private static final int MEDIA_PROBE_LIMIT = 4;
+    private static final int MEDIA_PROBE_LIMIT = 1;
 
     /** 是否对媒体卡本体启用 outline 裁剪（实验开关） */
     private static final boolean MEDIA_OUTLINE_CLIP = false;
@@ -162,8 +162,7 @@ final class CcBigCardCorner {
                                 if (hits++ < PROBE_LOG_LIMIT) {
                                     sink.log(Log.INFO, TAG, "fillet probe: level=" + level
                                             + " def=" + defPx
-                                            + " view=" + (target == null ? "null"
-                                                    : target.getClass().getSimpleName())
+                                            + " chain=" + chainOf(target)
                                             + " target=" + (target == null ? null
                                                     : matchTarget(target))
                                             + " outer=" + (target != null
@@ -345,10 +344,12 @@ final class CcBigCardCorner {
             // 祖先链：每层的类/背景/裁剪/阴影，找圆角到底由谁承载
             StringBuilder anc = new StringBuilder("media ancestors:");
             android.view.ViewParent p = v.getParent();
+            anc.append(" parent=").append(p == null ? "null" : p.getClass().getName());
+            anc.append(" attached=").append(v.isAttachedToWindow());
             int guard = 0;
             while (p instanceof View && guard++ < 10) {
                 View pv = (View) p;
-                anc.append('\n').append("  ").append(pv.getClass().getSimpleName())
+                anc.append('\n').append("  ").append(pv.getClass().getName())
                    .append(' ').append(pv.getWidth()).append('x').append(pv.getHeight());
                 android.graphics.drawable.Drawable pbg = pv.getBackground();
                 anc.append(" bg=").append(pbg == null ? "null"
@@ -527,10 +528,31 @@ final class CcBigCardCorner {
                 for (String t : TARGET_PARENTS) {
                     if (n.contains(t)) return t;
                 }
+                // 媒体卡的玻璃来自 VivoBaseQSTileViewImpl.initBgView() 生成的 bgView，
+                // 父级是 VivoSuperQSTileCustomViewImpl（与亮度/音量滑条同属 custom tile）。
+                // 区分：同级子树里出现 VivoQsMixMusicContainer 的才是媒体卡。
+                if (n.contains("VivoSuperQSTileCustomViewImpl")
+                        && containsDescendantOf((View) p, "VivoQsMixMusicContainer", 3)) {
+                    return "VivoQsMixMusicContainer";
+                }
             }
             p = p.getParent();
         }
         return null;
+    }
+
+    /** 判断 root 的子树里（限定深度）是否有某类名的 View。 */
+    private static boolean containsDescendantOf(View root, String cls, int maxDepth) {
+        if (maxDepth < 0) return false;
+        if (!(root instanceof android.view.ViewGroup)) return false;
+        android.view.ViewGroup g = (android.view.ViewGroup) root;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View ch = g.getChildAt(i);
+            if (ch == null) continue;
+            if (ch.getClass().getName().contains(cls)) return true;
+            if (containsDescendantOf(ch, cls, maxDepth - 1)) return true;
+        }
+        return false;
     }
 
     /**
@@ -556,6 +578,11 @@ final class CcBigCardCorner {
                 if (n.contains("GroupItem")) return false;   // 子磁贴内部玻璃
                 for (String t : TARGET_PARENTS) {
                     if (n.contains(t)) return true;
+                }
+                // 媒体卡：见 matchTarget 的说明
+                if (n.contains("VivoSuperQSTileCustomViewImpl")
+                        && containsDescendantOf((View) p, "VivoQsMixMusicContainer", 3)) {
+                    return true;
                 }
             }
             p = p.getParent();
