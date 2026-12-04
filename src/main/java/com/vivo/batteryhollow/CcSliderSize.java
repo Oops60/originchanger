@@ -41,7 +41,8 @@ final class CcSliderSize {
     /** 高度 140dp：150dp 会把它与连接中心的余量吃光（实测重叠 11px），140 给两头各留一半 */
     private static final float TARGET_H_DP = 140f;
 
-    private static final boolean ENABLED = true;
+    /** 实测：LayoutParams 被父级 LayoutManager 覆盖，改后 uiautomator 仍显示原尺寸，已停用 */
+    private static final boolean ENABLED = false;
 
     private static final int LOG_LIMIT = 6;
     private static int logCount;
