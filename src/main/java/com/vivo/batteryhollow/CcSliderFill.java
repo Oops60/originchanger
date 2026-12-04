@@ -36,8 +36,18 @@ final class CcSliderFill {
             "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsBrightnessSeekBar",
     };
 
-    /** true = 撑满父级宽度；false = 只观测 */
-    private static final boolean ENABLED = true;
+    /**
+     * 目标：让滑条宽度等于 iOS 的占屏比 17.30%。
+     *   格子 304px，目标 1440*0.1730 = 249px
+     *   -> 左右各留 (304-249)/2 = 27.5px ≈ 28px (7dp)
+     * 归零 padding 会到 304px(21.1%) 太宽，撑满格子也不对，需要精确留边。
+     */
+    /** 实测线性关系（格子 304px）：宽度 = 304 - padding*2。
+     *  padding 40 -> 224px(原生16.7%)   padding 0 -> 304px(21.1%)
+     *  目标 244px(16.9%, iOS 17.3%) -> padding 30px */
+    private static final int CELL_PAD_PX = 30;
+
+    private static final boolean ENABLED = false;
 
     private static final int LOG_LIMIT = 6;
     private static int logCount;
@@ -91,45 +101,34 @@ final class CcSliderFill {
                 }, 400);
                 return;
             }
-            ViewGroup.LayoutParams lp = v.getLayoutParams();
-            View parent = (v.getParent() instanceof View) ? (View) v.getParent() : null;
-            if (lp == null || parent == null) return;
-            if (lp.width == ViewGroup.LayoutParams.MATCH_PARENT) {
-                // 尺寸已被 match_parent 撑满，224px 的限制来自父级的水平 padding。
-                // 向上找带 padding 的祖先并归零，让它真正占满格子。
-                float dd = v.getResources().getDisplayMetrics().density;
-                View cur = parent;
-                int depth = 0;
-                StringBuilder sb = new StringBuilder();
-                while (cur != null && depth < 4) {
-                    int pl = cur.getPaddingLeft();
-                    int pr = cur.getPaddingRight();
-                    sb.append(cur.getClass().getSimpleName())
-                      .append("[pad ").append(pl).append(',').append(pr).append("] ");
-                    if (pl > 0 || pr > 0) {
-                        cur.setPadding(0, cur.getPaddingTop(), 0, cur.getPaddingBottom());
-                        cur.requestLayout();
-                    }
-                    cur = (cur.getParent() instanceof View) ? (View) cur.getParent() : null;
-                    depth++;
+            // 只调格子的水平 padding。不要再改 lp.width —— 实测会被父级覆盖，
+            // 反而把宽度压到 184px，破坏「宽度 = 304 - padding*2」这个可靠关系。
+            View cell = v;
+            for (int i = 0; i < 5 && cell != null; i++) {
+                if (cell.getClass().getSimpleName().contains("GridItemContainer")) {
+                    break;
                 }
+                cell = (cell.getParent() instanceof View) ? (View) cell.getParent() : null;
+            }
+            if (cell == null || !cell.getClass().getSimpleName().contains("GridItemContainer")) {
                 if (logCount++ < LOG_LIMIT) {
-                    sink.log(Log.INFO, TAG, shortName(name) + " pad chain: " + sb
-                            + " self=" + v.getWidth() + "px=" + (v.getWidth() / dd) + "dp");
+                    sink.log(Log.WARN, TAG, shortName(name) + " cell not found");
                 }
                 return;
             }
-            int oldW = v.getWidth();
-            int oldLp = lp.width;
-            lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
-            v.setLayoutParams(lp);
-            v.requestLayout();
+            if (cell.getPaddingLeft() == CELL_PAD_PX
+                    && cell.getPaddingRight() == CELL_PAD_PX) {
+                return;
+            }
+            int old = cell.getPaddingLeft();
+            cell.setPadding(CELL_PAD_PX, cell.getPaddingTop(),
+                    CELL_PAD_PX, cell.getPaddingBottom());
+            cell.requestLayout();
             if (logCount++ < LOG_LIMIT) {
                 float d = v.getResources().getDisplayMetrics().density;
-                sink.log(Log.INFO, TAG, shortName(name) + " width lp " + oldLp
-                        + " -> MATCH_PARENT (was " + oldW + "px=" + (oldW / d) + "dp,"
-                        + " parent=" + parent.getWidth() + "px="
-                        + (parent.getWidth() / d) + "dp)");
+                sink.log(Log.INFO, TAG, shortName(name) + " cell pad " + old
+                        + " -> " + CELL_PAD_PX + "px, expect width "
+                        + (cell.getWidth() - CELL_PAD_PX * 2) + "px");
             }
         } catch (Throwable t) {
             Safety.fail("slider-fill", t);
