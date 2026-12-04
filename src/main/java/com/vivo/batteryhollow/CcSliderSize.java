@@ -38,8 +38,8 @@ final class CcSliderSize {
     /** iOS 实际宽度约 66dp（格子宽 76dp，有余量） */
     private static final float TARGET_W_DP = 66f;
 
-    /** iOS 实际高度约 150dp（格子高 152dp，正好装得下） */
-    private static final float TARGET_H_DP = 150f;
+    /** 高度 140dp：150dp 会把它与连接中心的余量吃光（实测重叠 11px），140 给两头各留一半 */
+    private static final float TARGET_H_DP = 140f;
 
     private static final boolean ENABLED = true;
 

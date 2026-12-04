@@ -37,7 +37,11 @@ final class CcConnectCenter {
     private static final String[] KEY_TEXTS = {"连接中心", "扫描更多设备"};
 
     /** 下移量 */
-    private static final float SHIFT_DOWN_DP = 40f;
+    /** 补偿滑条放大后与滑条之间的挤压；实测可用余量约 20-25dp，再大就压到下方磁贴 */
+    private static final float SHIFT_DOWN_DP = 10f;
+
+    /** 是否在每次布局后保持位移（RecyclerView 重排会重置 translationY） */
+    private static final boolean KEEP_ALIVE = true;
 
     private static final boolean ENABLED = true;
 
@@ -76,7 +80,8 @@ final class CcConnectCenter {
                                                     try {
                                                         View hit = findByText(view);
                                                         if (hit == null) return;
-                                                        applyShift(hit, sink);
+                                                        View cell = climbToCell(hit);
+                                                        applyShift(cell, sink);
                                                     } catch (Throwable th) {
                                                         Safety.fail("ccenter", th);
                                                     }
@@ -99,6 +104,22 @@ final class CcConnectCenter {
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "CcConnectCenter skip: " + t);
         }
+    }
+
+    /**
+     * 从横条（约占 56dp 高）向上爬到承载它的格子容器。
+     * uiautomator 实测：横条 FrameLayout h=224px，其格子 RelativeLayout h=304px，
+     * 只移动横条自己不会改变位置（父级布局忽略其 margin），必须移动格子。
+     */
+    private static View climbToCell(View bar) {
+        // 目标：类名含 GridItemContainer 的那层（实测 304x76dp），
+        // 它是 RecyclerView 的直接子项，移动它等于移动这一个格子。
+        for (View cur = bar; cur != null; ) {
+            String cn = cur.getClass().getSimpleName();
+            if (cn.contains("GridItemContainer")) return cur;
+            cur = (cur.getParent() instanceof View) ? (View) cur.getParent() : null;
+        }
+        return bar;
     }
 
     /** 深度优先找含有目标文字的 View。 */
@@ -126,30 +147,53 @@ final class CcConnectCenter {
 
     private static void applyShift(View bar, CcBigCardCorner.LogSink sink) {
         try {
-            // 往上找到承载它的格子（有 margin 可用的那层）
             float d = bar.getResources().getDisplayMetrics().density;
-            int shift = Math.round(SHIFT_DOWN_DP * d);
-            for (int i = 0; i < 4 && bar != null; i++) {
-                ViewGroup.LayoutParams lp = bar.getLayoutParams();
-                if (lp instanceof ViewGroup.MarginLayoutParams) {
-                    ViewGroup.MarginLayoutParams mp = (ViewGroup.MarginLayoutParams) lp;
-                    if (mp.topMargin >= shift) return;
-                    int old = mp.topMargin;
-                    mp.topMargin = old + shift;
-                    bar.setLayoutParams(mp);
-                    bar.requestLayout();
-                    if (logCount++ < LOG_LIMIT) {
-                        sink.log(Log.INFO, TAG, "connect center y="
-                                + (bar.getTop()) + " topMargin " + old + " -> " + mp.topMargin
-                                + "px (+" + SHIFT_DOWN_DP + "dp) on "
-                                + bar.getClass().getSimpleName());
-                    }
-                    return;
+            final int shift = Math.round(SHIFT_DOWN_DP * d);
+            // 先打印祖先链，确认哪一层才是「整个横条」（宽约 284dp、高 56dp）
+            if (logCount < 2) {
+                View cur = bar;
+                StringBuilder sb = new StringBuilder("chain:");
+                for (int i = 0; i < 7 && cur != null; i++) {
+                    sb.append(' ').append(cur.getClass().getSimpleName())
+                      .append('(').append(Math.round(cur.getWidth() / d)).append('x')
+                      .append(Math.round(cur.getHeight() / d)).append("dp)");
+                    cur = (cur.getParent() instanceof View) ? (View) cur.getParent() : null;
                 }
-                bar = (bar.getParent() instanceof View) ? (View) bar.getParent() : null;
+                sink.log(Log.INFO, TAG, sb.toString());
             }
+            // 实测：给连接中心自身或其近邻加 margin 不会移动它（父级布局忽略）。
+            // 真正能移动它的是它所在的格子容器，因此沿祖先链逐层尝试，
+            // 用 translationY 兜底（translationY 不参与布局，父级无法覆盖）。
+            // 结论：连接中心位于 QSRecycleView 内，位置由 LayoutManager 决定，
+            // 任何 margin 都会被忽略（实测 topMargin 改了但 y 不变）。
+            // 因此一律用 translationY —— 它只影响绘制位置，LayoutManager 无从覆盖。
+            View cell = climbToCell(bar);
+            // 目的：补偿滑条放大（132->150dp）后吃掉的上方间距，
+            // 让连接中心上沿与滑条底部重新拉开。
+            // 用 translationY 而非改高度/margin：不影响 RecyclerView 布局，
+            // 位移量控制在不会碰到底部磁贴的范围内。
+            cell.setTranslationY(shift);
+            // 网格重排后 translationY 可能被重置，layout 时持续保持
+            if (!KEEP_ALIVE) {
+                if (logCount++ < LOG_LIMIT) {
+                    sink.log(Log.INFO, TAG, "translationY +" + SHIFT_DOWN_DP + "dp on "
+                            + cell.getClass().getSimpleName()
+                            + " (prev y=" + cell.getTop() + ")");
+                }
+                return;
+            }
+            cell.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override
+                public void onLayoutChange(View v, int l, int t, int rr, int b,
+                                           int ol, int ot, int or, int ob) {
+                    if (v.getTranslationY() != shift) {
+                        v.setTranslationY(shift);
+                    }
+                }
+            });
             if (logCount++ < LOG_LIMIT) {
-                sink.log(Log.WARN, TAG, "no margin-capable ancestor for connect center");
+                sink.log(Log.INFO, TAG, "translationY +" + SHIFT_DOWN_DP + "dp pinned on "
+                        + cell.getClass().getSimpleName());
             }
         } catch (Throwable t) {
             Safety.fail("ccenter-shift", t);
