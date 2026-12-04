@@ -100,6 +100,9 @@ final class CcBigCardCorner {
     /** 是否对媒体卡本体启用 outline 裁剪（实验开关） */
     private static final boolean MEDIA_OUTLINE_CLIP = false;
 
+    /** 测试：对媒体卡用材质 API 设圆角 */
+    private static final boolean MEDIA_MATERIAL_CORNER = false;
+
     /** 测试：给媒体卡画红色背景 */
     private static final boolean MEDIA_PAINT_TEST = false;
 
@@ -393,7 +396,7 @@ final class CcBigCardCorner {
                                                                                int r, int b,
                                                                                int ol, int ot,
                                                                                int or, int ob) {
-                                                        probeMediaCard(v, sink);
+                                                        probeMediaCard(v, pluginCl, sink);
                                                     }
                                                 });
                                     }
@@ -416,7 +419,8 @@ final class CcBigCardCorner {
     }
 
     /** 探明媒体卡的圆角承载方式；并对本体尝试 outline 裁剪。 */
-    private static void probeMediaCard(final View v, LogSink sink) {
+    private static void probeMediaCard(final View v, final ClassLoader pluginCl2,
+                                       LogSink sink) {
         // 折叠态(2x2) 与展开态(2x4) 尺寸不同，允许抓多次，但设上限避免刷屏
         if (mediaProbed >= MEDIA_PROBE_LIMIT) return;
         mediaProbed++;
@@ -461,6 +465,23 @@ final class CcBigCardCorner {
             // 不依赖类名，直接找「clip + 圆角 outline」的 View 并替换 provider。
             if (MEDIA_OUTLINE_CLIP) {
                 applyCornerToClippedDescendant(v, sink);
+            }
+            if (MEDIA_MATERIAL_CORNER) {
+                // 用材质 API 直接对媒体卡设圆角（唯一还没试过的外部接口）
+                try {
+                    float rPx = 8f * v.getResources().getDisplayMetrics().density;
+                    Object corner = newCornerViaUnsafe(pluginCl2, rPx);
+                    Method set = findSetMaterialCornerRadius(pluginCl2);
+                    if (corner != null && set != null) {
+                        set.invoke(null, v, corner);
+                        sink.log(Log.INFO, TAG, "media material corner -> " + rPx + "px on "
+                                + v.getClass().getSimpleName());
+                    } else {
+                        sink.log(Log.WARN, TAG, "media material corner: api missing");
+                    }
+                } catch (Throwable t) {
+                    sink.log(Log.WARN, TAG, "media material corner fail: " + t);
+                }
             }
             if (MEDIA_PAINT_TEST) {
                 // 层级判定：root 红、子层绿，看谁盖住玻璃
