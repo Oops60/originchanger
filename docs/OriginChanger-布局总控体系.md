@@ -156,3 +156,53 @@ iOS 也是 4 列栅格，但参数不同：
 **核心差异**：iOS 是「小行高 + 大行距」，vivo 是「大行高 + 小行距」。
 
 这也是为什么直接照搬 iOS 的间距会出问题 —— 两套系统的行高定义完全不同。
+
+---
+
+## 八、重要修正：两条尺寸路径并存
+
+进一步追踪 `FlowItemResizeSizeResolver` 的调用方，发现它**只用于特定容器**：
+
+```
+调用方                        容器类型
+────────────────────────────────────────────
+IotBridgeContainer            IoT 设备容器
+EditableBridgeContainer       可编辑容器
+ResizableFlowItemContainer    可缩放容器
+FlowItemResizeDelegate        缩放委托
+```
+
+**普通部件（滑条、磁贴、大卡）不走这条路。**
+
+### 两类部件，两条路径
+
+| 部件类型 | 尺寸来源 | 例子 |
+|---|---|---|
+| **普通部件** | `TileSizeEnum` → `QsUtils.getFixedDimensionPixelSize(resId)` | 滑条、磁贴、大卡、媒体卡 |
+| **可缩放部件** | `QSPanelGridConfig.columnWidthPx` 算式 | IoT 设备卡、可编辑容器 |
+
+### 算式分支（`FlowItemResizeSizeResolver` line 542-593）
+
+```java
+if (columnWidthPx > 0 && columnGapPx >= 0) {
+    width = round(n * columnWidthPx + (n-1) * columnGapPx);
+} else {
+    width = QsUtils.getFixedDimensionPixelSize(tileSize.widthDimenRes);
+}
+```
+
+### 这解释了之前所有的困惑
+
+1. **滑条改资源值有效** —— 它走普通路径
+2. **改 `QSPanelGridConfig` 对滑条无效** —— 滑条不读这个
+3. **`columnWidthPx` 算出来 244px 但部件是 224px** —— 因为滑条根本没用 `columnWidthPx`，
+   224px 直接来自 `vivo_super_qs_tile_size_2x1_width = 56dp`
+
+**所以那 20px 差值不是"未解之谜"，而是两种路径本来就不交叉。**
+之前的记录已修正。
+
+### 对后续调整的意义
+
+- 要改**滑条/磁贴/大卡/媒体卡** → 走路径 A（拦截 `getFixedDimensionPixelSize`），已验证
+- 要改**IoT 设备卡 / 可缩放容器** → 走路径 B（`QSPanelGridConfig`）
+- 两者互不干扰，可以分别调整
