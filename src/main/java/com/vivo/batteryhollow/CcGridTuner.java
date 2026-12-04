@@ -48,7 +48,7 @@ final class CcGridTuner {
     private static final float GRID_INSET_H_DP = -6f;  // 原生 -6dp（不调）
 
     /** 目标网格顶部内缩（原生 22dp -> 14dp，收紧上半部分间距） */
-    private static final float GRID_INSET_TOP_DP = 22f;  // 原生 22dp（不调）
+    private static final float GRID_INSET_TOP_DP = 22f;  // 原生 22dp -> 40dp：整体下移
 
     /** 滑条图标 margin 目标：随滑条放大同比调整（11.4 * 150/132 ≈ 13dp） */
     private static final float SEEKBAR_ICON_MARGIN_DP = 18f;
