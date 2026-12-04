@@ -27,6 +27,10 @@ final class CcSliderSize {
     private static final String TAG = "CcSliderSize";
 
     private static final String[] CLASSES = {
+            // 中间容器：真正卡住尺寸的是这两层，只改 SeekBar 会被它们重置回去
+            "com.vivo.systemuiplugin.systemui.qs.volume.VivoQsVolumeSlider",
+            "com.vivo.systemuiplugin.systemui.qs.brightness.VivoQsBrightnessSlider",
+            // 滑条本体
             "com.vivo.systemuiplugin.systemui.qs.volume.VivoQsVolumeSeekBar",
             "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsBrightnessSeekBar",
     };
@@ -126,6 +130,23 @@ final class CcSliderSize {
                 if (upd != null) upd.invoke(view, rad, rad, true);
             } catch (Throwable ignored) {
             }
+            // 关键：尺寸变了必须重建裁剪路径。
+            // VivoEffectView.invalidatePath() 会按新尺寸重算胶囊路径；
+            // 不调用的话路径还是旧的 132dp，底部图标正好落在裁剪区外被切掉。
+            try {
+                Method inv = findMethod(view.getClass(), "invalidatePath");
+                if (inv != null) inv.invoke(view);
+            } catch (Throwable ignored) {
+            }
+            try {
+                Method rs = findMethod(view.getClass(),
+                        "resizePath", float.class, float.class, float.class, float.class);
+                if (rs != null) {
+                    rs.invoke(view, 0f, 0f, (float) wantW, (float) wantH);
+                }
+            } catch (Throwable ignored) {
+            }
+            view.invalidate();
             view.requestLayout();
             if (logCount++ < LOG_LIMIT) {
                 sink.log(Log.INFO, TAG, shortName(name) + " size " + oldW + "x" + oldH

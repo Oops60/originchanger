@@ -22,7 +22,9 @@ final class CcSliderProbe {
     private static final String TAG = "CcSliderProbe";
 
     private static final String[] CLASSES = {
-            "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsVolumeSeekBar",
+            "com.vivo.systemuiplugin.systemui.qs.volume.VivoQsVolumeSlider",
+            "com.vivo.systemuiplugin.systemui.qs.brightness.VivoQsBrightnessSlider",
+            "com.vivo.systemuiplugin.systemui.qs.volume.VivoQsVolumeSeekBar",
             "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsBrightnessSeekBar",
     };
 
@@ -38,7 +40,7 @@ final class CcSliderProbe {
             try {
                 Class<?> cls = Class.forName(name, false, pluginCl);
                 java.lang.reflect.Method m = cls.getDeclaredMethod(
-                        "onMeasure", int.class, int.class);
+                        "onAttachedToWindow");
                 m.setAccessible(true);
                 xposed.hook(m).intercept(new XposedInterface.Hooker() {
                     @Override
@@ -48,20 +50,36 @@ final class CcSliderProbe {
                             Object self = chain.getThisObject();
                             if (self instanceof View && logCount < LOG_LIMIT) {
                                 View v = (View) self;
-                                int ws = (Integer) chain.getArg(0);
-                                int hs = (Integer) chain.getArg(1);
                                 logCount++;
-                                sink.log(Log.INFO, TAG,
-                                        shortName(name)
-                                                + " specW=" + View.MeasureSpec.getSize(ws)
-                                                + "(" + mode(ws) + ")"
-                                                + " specH=" + View.MeasureSpec.getSize(hs)
-                                                + "(" + mode(hs) + ")"
-                                                + " -> " + v.getMeasuredWidth()
-                                                + "x" + v.getMeasuredHeight()
-                                                + "px = "
-                                                + (v.getMeasuredWidth() / 4f) + "x"
-                                                + (v.getMeasuredHeight() / 4f) + "dp");
+                                android.view.ViewGroup.LayoutParams lp = v.getLayoutParams();
+                                String lps = (lp == null) ? "null"
+                                        : (lp.width + "x" + lp.height
+                                           + (lp instanceof android.view.ViewGroup.MarginLayoutParams
+                                              ? (" m[" + ((android.view.ViewGroup.MarginLayoutParams) lp).leftMargin
+                                                 + "," + ((android.view.ViewGroup.MarginLayoutParams) lp).topMargin
+                                                 + "," + ((android.view.ViewGroup.MarginLayoutParams) lp).rightMargin
+                                                 + "," + ((android.view.ViewGroup.MarginLayoutParams) lp).bottomMargin + "]")
+                                              : ""));
+                                v.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                                    @Override
+                                    public void onLayoutChange(View vv, int l, int t, int rr, int b,
+                                                               int ol, int ot, int or, int ob) {
+                                        if (reported) return;
+                                        reported = true;
+                                        View p = (View) vv.getParent();
+                                        sink.log(Log.INFO, TAG, shortName(name)
+                                                + " pad[" + vv.getPaddingLeft() + ","
+                                                + vv.getPaddingTop() + ","
+                                                + vv.getPaddingRight() + ","
+                                                + vv.getPaddingBottom() + "]"
+                                                + " lp=" + lps
+                                                + " actual=" + vv.getWidth() + "x" + vv.getHeight()
+                                                + " parent="
+                                                + (p == null ? "null" : p.getClass().getSimpleName()
+                                                   + " " + p.getWidth() + "x" + p.getHeight()));
+                                    }
+                                    private boolean reported;
+                                });
                             }
                         } catch (Throwable t) {
                             Safety.fail("slider-probe", t);
