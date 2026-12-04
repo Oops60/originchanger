@@ -32,9 +32,15 @@ final class CcSliderWidth {
             "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsBrightnessSeekBar",
     };
 
-    private static final float TARGET_W_DP = 61.4f;
-    private static final float STOCK_W_DP = 76f;
-    private static final float SCALE = TARGET_W_DP / STOCK_W_DP;
+    /**
+     * 关键修正：uiautomator 的 GridItemContainer 304px(76dp) 是「格子 bounds」，
+     * 实际可见胶囊只有 155px(38.8dp)。按占屏宽比对：
+     *   vivo 155/1440 = 10.76%   iOS 204/1179 = 17.30%
+     * 所以是「放大」而不是缩小：scaleX = 17.30/10.76 = 1.61
+     * 高度同理：vivo 约 11.8% 屏高，iOS 17.6% -> scaleY = 1.49
+     */
+    private static final float SCALE_X = 1.61f;
+    private static final float SCALE_Y = 1.49f;
 
     private static final boolean ENABLED = true;
 
@@ -76,7 +82,8 @@ final class CcSliderWidth {
                 sink.log(Log.WARN, TAG, "skip " + shortName(name) + ": " + t);
             }
         }
-        sink.log(Log.INFO, TAG, "CcSliderWidth ready scaleX=" + SCALE);
+        sink.log(Log.INFO, TAG, "CcSliderWidth ready scaleX=" + SCALE_X
+                + " scaleY=" + SCALE_Y);
     }
 
     private static void applyScale(final View v, final String name,
@@ -104,15 +111,18 @@ final class CcSliderWidth {
                 }, 400);
                 return;
             }
-            if (Math.abs(target.getScaleX() - SCALE) < 0.001f) return;
-            target.setScaleX(SCALE);
+            if (Math.abs(target.getScaleX() - SCALE_X) < 0.001f
+                    && Math.abs(target.getScaleY() - SCALE_Y) < 0.001f) {
+                return;
+            }
+            target.setScaleX(SCALE_X);
+            target.setScaleY(SCALE_Y);
             if (logCount++ < LOG_LIMIT) {
                 float d = v.getResources().getDisplayMetrics().density;
                 sink.log(Log.INFO, TAG, shortName(name) + " target="
                         + target.getClass().getSimpleName()
-                        + " w=" + target.getWidth() + "px(" + (target.getWidth() / d) + "dp)"
-                        + " scaleX=" + SCALE
-                        + " -> " + (target.getWidth() * SCALE / d) + "dp");
+                        + " w=" + target.getWidth() + "px h=" + target.getHeight() + "px"
+                        + " scale(" + SCALE_X + "," + SCALE_Y + ")");
             }
         } catch (Throwable t) {
             Safety.fail("slider-scale-apply", t);
