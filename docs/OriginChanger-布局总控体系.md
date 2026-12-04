@@ -206,3 +206,49 @@ if (columnWidthPx > 0 && columnGapPx >= 0) {
 - 要改**滑条/磁贴/大卡/媒体卡** → 走路径 A（拦截 `getFixedDimensionPixelSize`），已验证
 - 要改**IoT 设备卡 / 可缩放容器** → 走路径 B（`QSPanelGridConfig`）
 - 两者互不干扰，可以分别调整
+
+---
+
+## 九、按部件确认走哪条路径
+
+追踪 `setSupportSizes` / `setResolvedSupportSizes` 的调用方，可以确定每个部件实际用哪条路径：
+
+| 类 | 调用 | 部件 | 走的路径 |
+|---|---|---|---|
+| `VivoQsMixMusicContainer:799` | `setSupportSizes(SIZE_2x2)` | **媒体卡** | **B（算式）** |
+| `VivoQSIOTContainer:563` | `setSupportSizes(...)` | IoT 设备卡 | B |
+| `FlowItemResizeSizeResolver:191` | `setResolvedSupportSizes(...)` | 通用填充 | B |
+
+### 媒体卡是 ResizableContainerView 的子类
+
+```
+VivoQsMixMusicContainer  extends  ResizableContainerView
+```
+
+而 `ResizableContainerView` 的尺寸来自 `supportSizes` → `SizeSpec.widthPx`
+→ `FlowItemResizeSizeResolver.resolve()` → `columnWidthPx` 算式。
+
+**所以给媒体卡设 `SIZE_2x2` 的资源值不会生效** —— 那个资源只在算式分支的
+`else` 里被用到（即 `columnWidthPx <= 0` 时）。正常运行时 `columnWidthPx > 0`，
+走的永远是算式。
+
+### 修正后的完整分类
+
+| 部件 | 基类 | 路径 | 改法 |
+|---|---|---|---|
+| 滑条 | `VivoQsSeekBar` | **A** 资源 | 拦截 `getFixedDimensionPixelSize` |
+| 普通磁贴 | `VivoSuperQSTileViewImpl` | **A** 资源 | 同上 |
+| 连接卡内小磁贴 | — | **A** 资源 | 同上 |
+| **媒体卡** | `ResizableContainerView` | **B** 算式 | 改 `QSPanelGridConfig` |
+| IoT 设备卡 | `ResizableContainerView` | **B** 算式 | 改 `QSPanelGridConfig` |
+
+### 结论
+
+我之前在 `CcGridTuner` 里给 `SIZE_2x2`（媒体卡）配的目标值 138.3dp
+**不会生效**，因为媒体卡不走资源路径。
+
+要改媒体卡，必须走路径 B：设置 `QSPanelGridConfig.columnWidthPx` 等字段。
+而路径 B 影响所有可缩放部件，需要设备验证。
+
+**因此 `ENABLE_TILE_2X2` 保持关闭是正确的** —— 打开也不会有效果。
+这个发现避免了一次无效改动。
