@@ -1,0 +1,158 @@
+# 控制中心布局总控体系（核心架构）
+
+分析对象：`SystemUIPlugin.apk` / OriginOS 7 / iQOO 15
+日期：2026-12-05
+
+---
+
+## 一、布局总控：QSPanelGridConfig
+
+`com.vivo.systemuiplugin.android.systemui.qs.utils.QSPanelGridConfig`
+
+这是一个**全局静态配置类**，是所有布局计算的单一数据源：
+
+```java
+public static int   gridWidth;       // 网格总宽
+public static float columnWidthPx;   // 列宽（自动计算）
+public static float columnGapPx;     // 列间距
+public static int   rowHeightPx;     // 行高
+public static float rowGapPx;        // 行间距
+```
+
+全部带 `public static` setter。
+
+**读取方**（说明它的全局性）：
+| 类 | 用途 |
+|---|---|
+| `FlowItemResizeSizeResolver` | 部件尺寸解析 |
+| `DragOverlayManager` | 拖拽覆盖层坐标 |
+| `LibraryDragFacade` | 拖拽库坐标 |
+| `Tile2x1BridgeContainer` | 2x1 容器尺寸 |
+
+---
+
+## 二、赋值逻辑（VivoQSFragment）
+
+smali 实证（`VivoQSFragment` line 11820-11914）：
+
+```java
+gridWidth = mExpandedQSRecyclerView.getWidth()
+            - getPaddingLeft() - getPaddingRight()
+
+columnGapPx = QSItemDecoration.getHorizontalSpacing()
+rowGapPx    = QSItemDecoration.getVerticalSpacing()
+rowHeightPx = QsUtils.getFixedDimensionPixelSize(0x77071d3f)
+              // 0x77071d3f = vivo_qs_grid_1x1_height = 66dp
+
+columnWidthPx = (gridWidth - 3.0f * columnGapPx) / 4.0f
+```
+
+**列宽是自动算出来的，不是硬编码。**
+
+---
+
+## 三、验算
+
+用 vivo 实测值（density 4.0）：
+
+| 参数 | 值 |
+|---|---|
+| gridWidth | 1216px = 304dp |
+| columnGapPx | 80px = 20dp（`grid_horizontal_spacing`） |
+| rowGapPx | 24px = 6dp（`grid_vertical_spacing`） |
+| rowHeightPx | 264px = 66dp（`vivo_qs_grid_1x1_height`） |
+| **columnWidthPx** | **(1216 - 3×80) / 4 = 244px = 61dp** |
+
+**但实测部件宽是 224px = 56dp**，与计算列宽差 **20px = 5dp**。
+
+说明 `columnWidthPx` 与部件实际宽度之间还有一层扣减
+（可能是每列左右各扣 2.5dp 作为物理间隙）。
+这一层映射未完全确认，是后续可深入的点。
+
+---
+
+## 四、完整的尺寸链路
+
+```
+QSPanelGridConfig（全局布局参数）
+    ↓
+TileSizeEnum（部件枚举，持有 dimen 资源 id）
+    ↓
+QsUtils.getFixedDimensionPixelSize(resId)     ← 拦截点 A（已验证有效）
+    ↓
+SizeSpec(widthPx, heightPx, tileSize, ordinalIndex)
+    ↓
+ResizableContainerView.dimensionWidths / dimensionHeights
+    ↓
+部件实际宽高
+    ↓
+onLayout → setProgressViewSize / icon 定位（自适应）
+```
+
+**上游**还有：
+```
+VivoQSFragment  →  设置 QSPanelGridConfig（拦截点 B，未验证）
+QSItemDecoration → 提供 horizontalSpacing / verticalSpacing
+```
+
+---
+
+## 五、两条可用的调整路径
+
+### 路径 A：拦截 `QsUtils.getFixedDimensionPixelSize`（已验证）
+
+- **状态**：已用于滑条，244→249px 生效
+- **能力**：精确控制每个部件的像素尺寸
+- **范围**：只改部件本身大小，不改网格排布
+- **风险**：低，不影响拖拽/编辑态
+
+### 路径 B：直接设置 `QSPanelGridConfig` 字段（未验证）
+
+- **状态**：仅静态分析，无设备验证
+- **能力**：一次性控制整体排布（列宽/间距/行高/网格宽）
+- **范围**：影响所有布局计算，包括拖拽坐标
+- **风险**：`columnWidthPx` 与部件尺寸有间接映射（20px 差值未解释），
+  需实测校准；可能影响拖拽/编辑态坐标
+
+**当前选择路径 A**，因为：
+1. 已设备验证通过
+2. 路径 B 的映射关系未确认，无设备时无法校准
+3. A 不会破坏拖拽/编辑态
+
+---
+
+## 六、资源 id 速查
+
+| 资源名 | ID | 值 |
+|---|---|---|
+| `vivo_qs_grid_1x1_height`（行高） | `0x77071d3f` | 66dp |
+| `vivo_qs_grid_empty_placeholder_height` | — | 92dp |
+| `vivo_qs_grid_fading_edge_height` | — | 72dp |
+| `vivo_super_qs_grid_horizontal_spacing` | `0x77071f55` | 20dp |
+| `vivo_super_qs_grid_vertical_spacing` | `0x77071f56` | 6dp |
+| `vivo_qs_center_content_width` | `0x77071cca` | 360dp |
+| `vivo_super_qs_tile_size_1x1_width` | `0x77071fe4` | 56dp |
+| `vivo_super_qs_tile_size_1x1_height` | `0x77071fdf` | 74dp |
+| `vivo_super_qs_tile_size_2x1_width` | `0x77071fea` | 56dp |
+| `vivo_super_qs_tile_size_2x1_height` | `0x77071fe9` | 132dp |
+| `vivo_super_qs_tile_size_2x2_width` | `0x77071fec` | 132dp |
+| `vivo_super_qs_tile_size_2x2_height` | `0x77071feb` | 132dp |
+
+---
+
+## 七、与 iOS 的关系
+
+iOS 也是 4 列栅格，但参数不同：
+
+| | iOS 26 | vivo 原生 |
+|---|---|---|
+| 屏宽 | 393pt | 360dp |
+| 边距 | 38pt × 2 | (304-284)/2 = 10dp |
+| 列宽 | 68pt | 61dp（计算）/ 56dp（实测） |
+| 列间距 | 15pt | 20dp |
+| 行高 | 68pt（1x1）/ 36.3pt（1x2） | 66dp |
+| 行间距 | 78pt | 6dp |
+
+**核心差异**：iOS 是「小行高 + 大行距」，vivo 是「大行高 + 小行距」。
+
+这也是为什么直接照搬 iOS 的间距会出问题 —— 两套系统的行高定义完全不同。
