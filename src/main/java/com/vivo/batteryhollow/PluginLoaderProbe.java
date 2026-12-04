@@ -353,6 +353,20 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcScaleEnlarger install failed: " + t);
         }
+        // 只调「最上面两个大卡」（连接卡 + 媒体卡）圆角，其余磁贴不动
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcBigCardCorner.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcBigCardCorner install failed: " + t);
+        }
         // 阶段①②③ iOS 自绘 hook 独立开关：
         // ⚠ 2026-12-03 对照实验结论：三 hook 全禁用时 CC 恢复全原生（用户确认）→ 空白是它们造成的。
         //   标准磁贴网格开磁贴 hook 时正常（图标都对），故磁贴 hook 无辜；

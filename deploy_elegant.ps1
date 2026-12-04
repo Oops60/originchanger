@@ -30,6 +30,16 @@ if ($uid -notmatch "uid=0") {
 }
 Write-Host "root 正常: $uid"
 
+# ---- 调试旁路：默认开启，让连续调试不会被 Guard 拦 ----
+# 验证真实稳定性时用 -NoDebug 关闭，让 Guard 真正生效。
+if (-not $NoDebug) {
+    adb -s $s shell "su -c 'touch /data/user_de/0/com.android.systemui/batteryhollow.debug'" 2>&1 | Out-Null
+    Write-Host "调试旁路：已开启 batteryhollow.debug（Guard 不生效）"
+} else {
+    adb -s $s shell "su -c 'rm -f /data/user_de/0/com.android.systemui/batteryhollow.debug'" 2>&1 | Out-Null
+    Write-Host "调试旁路：已关闭（Guard 正常生效）"
+}
+
 Write-Host "=== 1) push APK ==="
 adb -s $s push $apk /data/local/tmp/originchanger.apk
 

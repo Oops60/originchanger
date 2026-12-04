@@ -59,11 +59,14 @@ public class BatteryHollowModule extends XposedModule {
     }
 
     private void installHooks(PackageReadyParam param) {
-        // 装载守卫：如果 SystemUI 在 3 分钟内已经第 4 次装载模块，说明上次可能
-        // 是被我们拖崩的。这次直接不接管，只画系统原图标——宁可「暂时不好看」，
+        // 装载守卫：检测「连续快速重启」（SystemUI 起来几秒就死、再起再死）。
+        // 判定崩溃循环时本次不接管，只画系统原图标——宁可「暂时不好看」，
         // 也不能让手机陷在崩溃循环里（用户表现为黑屏 + 长按电源键没反应）。
+        // 正常部署/重启间隔是分钟级，不会触发；调试可用 batteryhollow.debug 旁路。
         if (!Guard.allow()) {
-            log(Log.ERROR, TAG, "guard disarmed this load: use system default icons");
+            log(Log.ERROR, TAG, "guard disarmed this load: SystemUI crash loop suspected,"
+                    + " using system default rendering. 删除 batteryhollow.guard-tripped"
+                    + " 并确认稳定后会自动恢复；调试可 touch batteryhollow.debug 旁路。");
             return;
         }
 
