@@ -147,14 +147,40 @@ final class CcGridTuner {
     /** 1x2 高（dp）：iOS 109px/2556 = 4.26% -> 33.8dp */
     private static final float TILE_1X2_H_DP = 33.8f;
 
+    // ── 连接中心内小磁贴 ────────────────────────────────────────────
+    //
+    // 连接中心（VivoSuperQSConnectGroupTileViewImpl）是 wrap_content，
+    // 整体尺寸由子磁贴撑开。子磁贴走路径 A：
+    //   VivoSuperQSGroupItemTileViewImpl$$ExternalSyntheticLambda1
+    //     -> QsUtils.getFixedDimensionPixelSize(0x77071fdd)
+    //
+    // 编辑态（ConnectGroupEditViewModel / DragManager）用同一常量，
+    // 所以改这里普通态和编辑态会一起变，不会跳变。
+
+    /** SIZE_1x1_CONNECT_GROUP_ITEM 宽（原生 46dp） */
+    static final int RES_CG_ITEM_W = 0x77071fdd;
+    /** SIZE_1x1_CONNECT_GROUP_ITEM 高（原生 46dp） */
+    static final int RES_CG_ITEM_H = 0x77071fdc;
+
+    /**
+     * 连接中心小磁贴尺寸（dp）。
+     * 原生 46dp。放大比例跟随列宽：46 * (62.3/56) = 51.2dp。
+     */
+    private static final float CG_ITEM_W_DP = 51.2f;
+    private static final float CG_ITEM_H_DP = 51.2f;
+
     /**
      * 是否启用部件尺寸调整。
-     * 分批验证：滑条已验证通过，磁贴/大卡待设备确认后再打开。
+     * 分批验证：滑条已验证通过，其余待设备确认后再打开。
+     *
+     * 注意 ENABLE_TILE_2X2 即使打开也无效 —— 媒体卡走 QSPanelGridConfig 算式，
+     * 不读 SIZE_2x2 的资源值（详见 docs/OriginChanger-布局总控体系.md 第九节）。
      */
     private static final boolean ENABLE_TILE_1X1 = false;
-    private static final boolean ENABLE_TILE_2X2 = false;
+    private static final boolean ENABLE_TILE_2X2 = false;   // 无效，见上
     private static final boolean ENABLE_TILE_1X2 = false;
     private static final boolean ENABLE_TILE_2X1 = true;
+    private static final boolean ENABLE_CG_ITEM = false;
 
     /** 目标磁贴间隔（原生 6dp -> 10dp） */
     private static final float GRID_SPACING_DP = 6f;   // 原生 6dp（不调）
@@ -310,6 +336,8 @@ final class CcGridTuner {
             case RES_TILE_2X2_H: return "tile_2x2_height";
             case RES_TILE_1X2_W: return "tile_1x2_width";
             case RES_TILE_1X2_H: return "tile_1x2_height";
+            case RES_CG_ITEM_W: return "connect_item_width";
+            case RES_CG_ITEM_H: return "connect_item_height";
             default: return null;
         }
     }
@@ -357,6 +385,14 @@ final class CcGridTuner {
         if (resId == RES_TILE_1X2_H) {
             if (!ENABLE_TILE_1X2) return origPx;
             return scaleTo(origPx, 56f, TILE_1X2_H_DP);
+        }
+        if (resId == RES_CG_ITEM_W) {
+            if (!ENABLE_CG_ITEM) return origPx;
+            return scaleTo(origPx, 46f, CG_ITEM_W_DP);
+        }
+        if (resId == RES_CG_ITEM_H) {
+            if (!ENABLE_CG_ITEM) return origPx;
+            return scaleTo(origPx, 46f, CG_ITEM_H_DP);
         }
         if (resId == RES_GRID_V_SPACING) {
             density = origPx / 6f;          // 原生 6dp
