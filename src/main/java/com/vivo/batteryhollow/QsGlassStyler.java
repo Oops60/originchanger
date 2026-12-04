@@ -47,12 +47,14 @@ final class QsGlassStyler {
     private static final String CLS_DYN_BLUR =
             "com.vivo.systemui.statusbar.panel.background.VivoDynamicBlurBg";
 
-    /** 面板玻璃增强系数（对返回值数组整体放大；1 = 系统原样）
-     *  2026-12-04 回退 1.9→1.35：过度放大导致面板发虚 */
-    private static final float PANEL_BLUR_GAIN = 1.35f;
+    /** 面板玻璃增强系数（对返回值数组整体放大；1 = 系统原样） */
+    private static final float PANEL_BLUR_GAIN = 1.0f;
 
-    /** P0-1 开关（可随时关掉回退系统原样，重装后生效） */
-    private static final boolean PANEL_GLASS_ENABLED = true;
+    /** P0-1 开关
+     *  ⚠ 2026-12-04 按用户要求关闭：**玻璃材质完全采用系统原生**，
+     *     不调 blur / 蒙层 / 饱和度，也不使用 LiquidOS 那套 AGSL 着色器。
+     *     本类保留作为「如需调参」的备用实现，默认不安装任何材质 hook。 */
+    private static final boolean PANEL_GLASS_ENABLED = false;
 
     // ------------------------------------------------------------ P0-2 磁贴玻璃
 
@@ -72,7 +74,9 @@ final class QsGlassStyler {
     };
 
     /** 磁贴玻璃增强系数（第 0/1/2 位 = 亮/暗/激活 各自策略，见 retune） */
-    private static final boolean TILE_GLASS_ENABLED = true;
+    /** 磁贴玻璃开关
+     *  ⚠ 2026-12-04 按用户要求关闭：玻璃材质完全采用系统原生。 */
+    private static final boolean TILE_GLASS_ENABLED = false;
 
     /** 消费链软层：applyBlurBg（插件 classes3.dex） */
     private static final String CLS_BLUR_APPLIER =
