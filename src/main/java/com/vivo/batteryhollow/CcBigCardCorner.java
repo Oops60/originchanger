@@ -50,6 +50,9 @@ final class CcBigCardCorner {
     /** 目标圆角：28dp（vivo 原生 31dp，按 iOS 大卡量级小一点） */
     private static final float TARGET_RADIUS_DP = 28f;
 
+    /** 媒体卡 outline 测试半径（明显偏小，用于验证裁剪是否真的起作用） */
+    private static final float MEDIA_TEST_RADIUS_DP = 6f;
+
     private static final String CLS_GLASS =
             "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectSimpleView";
     private static final String CLS_DELEGATOR = "com.vivo.blur.VivoMaterialBlurDelegator";
@@ -92,14 +95,26 @@ final class CcBigCardCorner {
     private static volatile int mediaProbed;
 
     /** 媒体卡探针最多抓几次 */
-    private static final int MEDIA_PROBE_LIMIT = 1;
+    private static final int MEDIA_PROBE_LIMIT = 0;
 
     /** 是否对媒体卡本体启用 outline 裁剪（实验开关） */
     private static final boolean MEDIA_OUTLINE_CLIP = false;
 
+    /** 测试：给媒体卡画红色背景 */
+    private static final boolean MEDIA_PAINT_TEST = false;
+
     /** 媒体卡圆角承载者的 OutlineProvider 类名（OriginOS 混淆名） */
     private static final String MEDIA_PROBE_TAG = "com.originui.core.utils.c";
 
+    /** tile view 基类（initBgView 所在） */
+    private static final String CLS_TILE_BASE =
+            "com.vivo.systemuiplugin.systemui.qs.tileimpl.os7.VivoBaseQSTileViewImpl";
+
+    private static final java.util.Set<View> mediaTileHooked =
+            java.util.Collections.newSetFromMap(
+                    new java.util.WeakHashMap<View, Boolean>());
+
+    private static int bgHookLog;
     private static int probeCount;
     private static int probeFailCount;
 
@@ -137,6 +152,12 @@ final class CcBigCardCorner {
      */
     private static void installFilletProbe(final View glass, final ClassLoader pluginCl,
                                            final LogSink sink) {
+        installFilletProbe(glass, pluginCl, sink, null);
+    }
+
+    /** forcedTarget != null 时，该玻璃一律按此目标改圆角（用于媒体卡）。 */
+    private static void installFilletProbe(final View glass, final ClassLoader pluginCl,
+                                           final LogSink sink, final String forcedTarget) {
         if (PROBE_FILLET_PROVIDER == false) return;
         try {
             final int defPx = systemClipRadiusPx(pluginCl);
@@ -169,9 +190,14 @@ final class CcBigCardCorner {
                                                     && isOuterMostGlass(target)));
                                 }
                                 // 只改「目标卡的最外层玻璃」，其余一律回系统默认值
-                                boolean isTarget = target != null
-                                        && matchTarget(target) != null
-                                        && isOuterMostGlass(target);
+                                boolean forced = forcedTarget != null
+                                        && forcedTarget.startsWith("MEDIA?")
+                                        && isMediaTileGlass(target);
+                                boolean isTarget = forced
+                                        || (forcedTarget != null && !forcedTarget.startsWith("MEDIA?"))
+                                        || (target != null
+                                            && matchTarget(target) != null
+                                            && isOuterMostGlass(target));
                                 if (!isTarget) return defPx;
                                 if (applied[0]++ == 0) {
                                     sink.log(Log.INFO, TAG, "corner applied: "
@@ -255,6 +281,7 @@ final class CcBigCardCorner {
             // EffectSimpleView 分别是连接卡/音量组/亮度/音量/专注/普通磁贴，无媒体卡）。
             // 单独 dump 媒体卡容器子树，找出它真正的材质视图。
             hookMediaContainer(xposed, pluginCl, sink);
+            hookTileBgView(xposed, pluginCl, sink);
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "CcBigCardCorner install skip: " + t);
         }
@@ -273,6 +300,75 @@ final class CcBigCardCorner {
      *   该类虽有一个同名方法，但方法体是空的（只做非空检查后 return）。
      *   → 媒体卡的圆角不是走材质引擎，而是普通 View 的 background/clip。
      */
+    /**
+     * 媒体卡圆角（正确路径）。
+     *
+     * 层级判定实测：给 root 上红、子层上绿，得到**直角**黄色矩形且完全盖住玻璃
+     * → 媒体卡的玻璃在 VivoQsMixMusicContainer **之下**，由父级
+     *   VivoSuperQSTileCustomViewImpl 的 bgView 绘制。该 bgView 由
+     *   VivoBaseQSTileViewImpl.initBgView() 创建并存进 bgView 字段。
+     *
+     * 故：hook initBgView，若 this 是 VivoSuperQSTileCustomViewImpl 且子树里有
+     * VivoQsMixMusicContainer，就对 bgView 装圆角 provider（强制目标 = 媒体卡）。
+     */
+    private static void hookTileBgView(final XposedInterface xposed,
+                                       final ClassLoader pluginCl, final LogSink sink) {
+        try {
+            Class<?> base = Class.forName(CLS_TILE_BASE, false, pluginCl);
+            Method initBg = base.getDeclaredMethod("initBgView");
+            initBg.setAccessible(true);
+            xposed.hook(initBg).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object r = chain.proceed();
+                    try {
+                        Object self = chain.getThisObject();
+                        if (!(self instanceof View)) return r;
+                        final View tile = (View) self;
+                        if (bgHookLog++ < 6) {
+                            sink.log(Log.INFO, TAG, "initBgView called on "
+                                    + tile.getClass().getName());
+                        }
+                        if (!tile.getClass().getName().contains("VivoSuperQSTileCustomViewImpl")) {
+                            return r;
+                        }
+                        Field f = null;
+                        for (Class<?> c = tile.getClass(); c != null && f == null;
+                             c = c.getSuperclass()) {
+                            try {
+                                f = c.getDeclaredField("bgView");
+                            } catch (NoSuchFieldException ignored) {
+                            }
+                        }
+                        if (f == null) return r;
+                        f.setAccessible(true);
+                        Object bg = f.get(tile);
+                        if (!(bg instanceof View)) return r;
+                        final View bgView = (View) bg;
+                        bgView.addOnLayoutChangeListener(
+                                new View.OnLayoutChangeListener() {
+                                    @Override
+                                    public void onLayoutChange(View view, int l, int t, int r2,
+                                                               int b, int ol, int ot, int or, int ob) {
+                                        if (mediaTileHooked.contains(bgView)) return;
+                                        mediaTileHooked.add(bgView);
+                                        // 判定推迟到 provider 回调时（那时子树一定完整）
+                                        installFilletProbe(bgView, pluginCl, sink,
+                                                "MEDIA?" + System.identityHashCode(tile));
+                                    }
+                                });
+                    } catch (Throwable t) {
+                        Safety.fail("tile-bgview", t);
+                    }
+                    return r;
+                }
+            });
+            sink.log(Log.INFO, TAG, "initBgView hook installed");
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "initBgView hook skip: " + t);
+        }
+    }
+
     private static void hookMediaContainer(final XposedInterface xposed,
                                            final ClassLoader pluginCl, final LogSink sink) {
         for (final String cls : MEDIA_CLASSES) {
@@ -339,6 +435,8 @@ final class CcBigCardCorner {
             sb.append(" outlineProvider=")
               .append(op == null ? "null" : op.getClass().getSimpleName());
             sink.log(Log.INFO, TAG, sb.toString());
+            // 打印实际颜色：若 alpha 很低且背后是模糊壁纸，说明「玻璃」只是半透明纯色
+            announceBgColor(v, "media root", sink);
             // 递归 dump 子树，找出真正承载玻璃的 View
             sink.log(Log.INFO, TAG, mediaTree(v, 0, new StringBuilder()).toString());
             // 祖先链：每层的类/背景/裁剪/阴影，找圆角到底由谁承载
@@ -364,6 +462,18 @@ final class CcBigCardCorner {
             if (MEDIA_OUTLINE_CLIP) {
                 applyCornerToClippedDescendant(v, sink);
             }
+            if (MEDIA_PAINT_TEST) {
+                // 层级判定：root 红、子层绿，看谁盖住玻璃
+                v.setBackgroundColor(0x66FF0000);
+                if (v instanceof android.view.ViewGroup) {
+                    android.view.ViewGroup g = (android.view.ViewGroup) v;
+                    for (int i = 0; i < g.getChildCount(); i++) {
+                        View ch = g.getChildAt(i);
+                        if (ch != null) ch.setBackgroundColor(0x6600FF00);
+                    }
+                }
+                sink.log(Log.INFO, TAG, "media paint test: red root + green kids");
+            }
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "media probe fail: " + t);
         }
@@ -380,7 +490,7 @@ final class CcBigCardCorner {
      *           LinearLayout 528x96 / ImageButton x3
      */
     private static void applyCornerToClippedDescendant(View root, LogSink sink) {
-        final float r = TARGET_RADIUS_DP * root.getResources().getDisplayMetrics().density;
+        final float r = MEDIA_TEST_RADIUS_DP * root.getResources().getDisplayMetrics().density;
         int changed = 0;
         int logged = 0;
         java.util.ArrayDeque<View> q = new java.util.ArrayDeque<>();
@@ -422,17 +532,41 @@ final class CcBigCardCorner {
         }
     }
 
+    /** 读出 ColorDrawable 的真实 ARGB 并打日志（隐藏字段 mColorState/mColor）。 */
+    private static void announceBgColor(View v, String who, LogSink sink) {
+        try {
+            android.graphics.drawable.Drawable bg = v.getBackground();
+            if (!(bg instanceof android.graphics.drawable.ColorDrawable)) return;
+            int argb = ((android.graphics.drawable.ColorDrawable) bg).getColor();
+            sink.log(Log.INFO, TAG, String.format(
+                    "%s bg=#%08X a=%d r=%d g=%d b=%d", who, argb,
+                    (argb >>> 24) & 0xFF, (argb >> 16) & 0xFF,
+                    (argb >> 8) & 0xFF, argb & 0xFF));
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, who + " bg color read fail: " + t);
+        }
+    }
+
+    /** 取 ColorDrawable 的 ARGB 文本（失败返回空串）。 */
+    private static String colorOf(android.graphics.drawable.Drawable bg) {
+        try {
+            if (!(bg instanceof android.graphics.drawable.ColorDrawable)) return "";
+            int argb = ((android.graphics.drawable.ColorDrawable) bg).getColor();
+            return String.format("(#%08X a=%d)", argb, (argb >>> 24) & 0xFF);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
     /** 递归描述媒体卡子树：真实类名/尺寸/背景/裁剪/outline。 */
     private static StringBuilder mediaTree(View v, int depth, StringBuilder sb) {
         if (depth > 5 || v == null) return sb;
         for (int i = 0; i < depth; i++) sb.append(' ');
-        String cn = v.getClass().getName();
-        sb.append(cn.startsWith("android.") ? v.getClass().getSimpleName() : cn);
+        sb.append("[").append(v.getClass().getName()).append("]");
         sb.append(' ').append(v.getWidth()).append('x').append(v.getHeight());
         android.graphics.drawable.Drawable bg = v.getBackground();
-        if (bg != null) sb.append(" bg=").append(bg.getClass().getSimpleName());
-        if (v.getClipToOutline()) {
-            sb.append(" clip");
+        if (bg != null) { sb.append(" bg=").append(bg.getClass().getSimpleName()); sb.append(colorOf(bg)); }
+        if (v.getClipToOutline()) {            sb.append(" clip");
             android.view.ViewOutlineProvider op = v.getOutlineProvider();
             sb.append("[outline=").append(op == null ? "null"
                     : op.getClass().getName()).append(']');
@@ -539,6 +673,21 @@ final class CcBigCardCorner {
             p = p.getParent();
         }
         return null;
+    }
+
+    /** 这块玻璃是否属于媒体卡（父链上有 custom tile 且其子树含 VivoQsMixMusicContainer）。 */
+    private static boolean isMediaTileGlass(View glass) {
+        if (glass == null) return false;
+        ViewParent p = glass.getParent();
+        int guard = 0;
+        while (p instanceof View && guard++ < 6) {
+            View pv = (View) p;
+            if (pv.getClass().getName().contains("VivoSuperQSTileCustomViewImpl")) {
+                return containsDescendantOf(pv, "VivoQsMixMusicContainer", 4);
+            }
+            p = pv.getParent();
+        }
+        return false;
     }
 
     /** 判断 root 的子树里（限定深度）是否有某类名的 View。 */
