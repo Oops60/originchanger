@@ -35,24 +35,29 @@ final class CcGridTuner {
     static final int RES_GRID_INSET_BOTTOM = 0x77071f57;
     static final int RES_GRID_INSET_H      = 0x77071f58;
     static final int RES_GRID_INSET_TOP    = 0x77071f59;
+    /** 滑条图标距胶囊底部的 margin（原生 11.4dp） */
+    static final int RES_SEEKBAR_ICON_MARGIN = 0x77071db3;
 
     /** 目标磁贴间隔（原生 6dp -> 10dp） */
-    private static final float GRID_SPACING_DP = 30f;
+    private static final float GRID_SPACING_DP = 6f;   // 原生 6dp（不调）
 
     /** 目标横向间距（原生 20dp -> 14dp） */
-    private static final float GRID_H_SPACING_DP = 14f;
+    private static final float GRID_H_SPACING_DP = 20f;  // 原生 20dp（不调）
 
     /** 目标左右内缩（原生 -6dp -> +4dp，让面板有 iOS 那样的留白） */
-    private static final float GRID_INSET_H_DP = 0f;
+    private static final float GRID_INSET_H_DP = -6f;  // 原生 -6dp（不调）
 
     /** 目标网格顶部内缩（原生 22dp -> 14dp，收紧上半部分间距） */
-    private static final float GRID_INSET_TOP_DP = 14f;
+    private static final float GRID_INSET_TOP_DP = 22f;  // 原生 22dp（不调）
+
+    /** 滑条图标 margin 目标：随滑条放大同比调整（11.4 * 150/132 ≈ 13dp） */
+    private static final float SEEKBAR_ICON_MARGIN_DP = 18f;
 
     /** 目标网格底部内缩（原生 11dp -> 14dp，与顶部对称） */
-    private static final float GRID_INSET_BOTTOM_DP = 14f;
+    private static final float GRID_INSET_BOTTOM_DP = 11f;  // 原生 11dp（不调）
 
     /** true = 完全不改值，完全走 vivo 原生尺寸（用户 2026-12-04 决定：网格间距不重要，恢复原生） */
-    private static final boolean PASSTHROUGH = true;
+    private static final boolean PASSTHROUGH = false;
 
     private static final int LOG_LIMIT = 30;
     private static int logCount;
@@ -168,6 +173,7 @@ final class CcGridTuner {
             case RES_GRID_INSET_BOTTOM: return "grid_inset_bottom";
             case RES_GRID_INSET_H: return "grid_inset_h";
             case RES_GRID_INSET_TOP: return "grid_inset_top";
+            case RES_SEEKBAR_ICON_MARGIN: return "seekbar_icon_margin";
             default: return null;
         }
     }
@@ -193,6 +199,12 @@ final class CcGridTuner {
             density = origPx / 11f;         // 原生 11dp
             if (density < 0.5f || density > 8f) return origPx;
             return Math.round(GRID_INSET_BOTTOM_DP * density);
+        }
+        if (resId == RES_SEEKBAR_ICON_MARGIN) {
+            // 滑条由 132dp 放大到 150dp，图标 margin 需同比放大，否则图标贴底
+            density = origPx / 11.4f;   // 原生 11.4dp
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(SEEKBAR_ICON_MARGIN_DP * density);
         }
         if (resId == RES_GRID_INSET_H) {
             density = origPx / -6f;         // 原生 -6dp
