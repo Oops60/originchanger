@@ -48,6 +48,9 @@ final class CcGridTuner {
     /** 目标网格顶部内缩（原生 22dp -> 14dp，收紧上半部分间距） */
     private static final float GRID_INSET_TOP_DP = 14f;
 
+    /** 目标网格底部内缩（原生 11dp -> 14dp，与顶部对称） */
+    private static final float GRID_INSET_BOTTOM_DP = 14f;
+
     private static final boolean PASSTHROUGH = false;
 
     private static final int LOG_LIMIT = 30;
@@ -184,6 +187,11 @@ final class CcGridTuner {
             density = origPx / 22f;         // 原生 22dp
             if (density < 0.5f || density > 8f) return origPx;
             return Math.round(GRID_INSET_TOP_DP * density);
+        }
+        if (resId == RES_GRID_INSET_BOTTOM) {
+            density = origPx / 11f;         // 原生 11dp
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(GRID_INSET_BOTTOM_DP * density);
         }
         if (resId == RES_GRID_INSET_H) {
             density = origPx / -6f;         // 原生 -6dp
