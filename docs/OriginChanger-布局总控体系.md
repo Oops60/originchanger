@@ -252,3 +252,71 @@ VivoQsMixMusicContainer  extends  ResizableContainerView
 
 **因此 `ENABLE_TILE_2X2` 保持关闭是正确的** —— 打开也不会有效果。
 这个发现避免了一次无效改动。
+
+---
+
+## 十、连接中心组件的尺寸路径
+
+### 连接中心的类层次
+
+```
+VivoSuperQSConnectGroupTileViewImpl
+  extends VivoSuperQSGroupTileViewImpl
+    extends VivoBaseQSTileViewImpl
+```
+
+这条链上**没有**引用任何尺寸资源，说明连接中心的整体尺寸由子磁贴撑开
+（实测 `lp=-2x-2`，即 wrap_content）。
+
+### 子磁贴走路径 A
+
+`VivoSuperQSGroupItemTileViewImpl$$ExternalSyntheticLambda1` 里：
+
+```smali
+const p0, 0x77071fdd                                    # 宽 = 46dp
+invoke-static {p0}, QsUtils;->getFixedDimensionPixelSize(I)I
+```
+
+即连接中心里的小磁贴通过 `QsUtils.getFixedDimensionPixelSize` 取尺寸，
+**走路径 A，可以被拦截。**
+
+对应资源：
+
+| 资源 | ID | 值 |
+|---|---|---|
+| `vivo_super_qs_tile_size_1x1_connect_group_item_width` | `0x77071fdd` | 46dp |
+| `vivo_super_qs_tile_size_1x1_connect_group_item_height` | `0x77071fdc` | 46dp |
+| `..._with_desc_icon_width` | — | 26dp |
+
+### 其他使用 `SIZE_1x1_CONNECT_GROUP_ITEM` 的类
+
+| 类 | 用途 |
+|---|---|
+| `BaseDetailLayout` | 详情页布局 |
+| `QSConnectGroupTileInteractor` | 连接组交互 |
+| `DragManager` | 拖拽 |
+| `ConnectGroupEditViewModel` | 编辑态 ViewModel |
+
+**注意**：编辑态（`ConnectGroupEditViewModel`）也用同一尺寸，
+所以改 `0x77071fdd/0x77071fdc` 会同时影响普通态和编辑态 —— 这是一致的，不会跳变。
+
+### 完整部件路径总表（最终版）
+
+| 部件 | 尺寸来源 | 路径 | 可否用 CcGridTuner 改 |
+|---|---|---|---|
+| 音量/亮度滑条 | `0x77071fea/fe9` | A | ✅ 已改并验证 |
+| 普通磁贴 | `0x77071fe4/fdf` | A | ✅ 可改（未启用） |
+| 1x2 胶囊 | `0x77071fe8/fe5` | A | ✅ 可改（未启用） |
+| **连接中心内小磁贴** | `0x77071fdd/fdc` | A | ✅ 可改（未接入） |
+| 媒体卡 | `columnWidthPx` 算式 | B | ❌ 需改 QSPanelGridConfig |
+| IoT 设备卡 | `columnWidthPx` 算式 | B | ❌ 需改 QSPanelGridConfig |
+
+### iOS 对照
+
+连接中心在 iOS 里没有直接对应物。最接近的是左侧的 2x2 连接组大卡：
+
+- iOS 2x2 卡：453×453px = 151×151pt（占屏 38.42% × 17.72%）
+- vivo 连接中心：整条 304×56dp 横向胶囊
+
+**形态差异较大**：iOS 是方形 2x2 网格，vivo 是横向长条。
+这不是尺寸问题，是布局结构不同，不宜强行对齐。

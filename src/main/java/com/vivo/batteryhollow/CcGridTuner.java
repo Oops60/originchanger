@@ -127,10 +127,18 @@ final class CcGridTuner {
      */
     private static final float TILE_1X1_H_DP = 63.2f;
 
-    /** 2x2 卡宽（dp）= 2 列 + 1 间距 = 138.3dp */
+    /**
+     * 2x2 卡宽（dp）= 2 列 + 1 间距 = 138.3dp。
+     *
+     * 【重要】媒体卡（VivoQsMixMusicContainer）继承 ResizableContainerView，
+     * 尺寸走 supportSizes -> FlowItemResizeSizeResolver.resolve() -> columnWidthPx 算式，
+     * **不读这个资源**。资源值只在 columnWidthPx <= 0 的 else 分支才用到，运行时不会发生。
+     * 所以改这个值对媒体卡无效，ENABLE_TILE_2X2 保持关闭。
+     * 要改媒体卡需改 QSPanelGridConfig.columnWidthPx（需设备验证）。
+     */
     private static final float TILE_2X2_W_DP = spanWidthDp(2);
 
-    /** 2x2 卡高（dp）：iOS 453px/2556 = 17.72% -> 140.4dp */
+    /** 2x2 卡高（dp）：iOS 453px/2556 = 17.72% -> 140.4dp。同上，媒体卡不读此项。 */
     private static final float TILE_2X2_H_DP = 140.4f;
 
     /** 1x2 宽（dp）= 2 列 = 138.3dp */
