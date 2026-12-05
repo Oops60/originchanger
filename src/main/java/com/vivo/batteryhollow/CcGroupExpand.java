@@ -96,6 +96,10 @@ final class CcGroupExpand {
 
     /** 连接组成员存设置时的键名（资源 vivo_super_qs_connect_group_tiles 同名）。 */
     private static final String PREF_CONNECT_TILES = "vivo_super_qs_connect_group_tiles";
+    /** 资源 string vivo_super_qs_connect_group_tiles (0x77130b36) 的值。 */
+    private static final String[] CONNECT_GROUP_RESOURCE_DEFAULT = {
+            "wifi", "cellular", "bluetooth", "offline",
+            "nfc", "hotspot", "vivo_share", "data_switch"};
 
     /** 布局持久化用的 Settings.Secure 键（smali L262 实证）。 */
     private static final String KEY_QS_TILES_LAYOUT = "sysui_qs_tiles_layout";
@@ -978,11 +982,14 @@ final class CcGroupExpand {
             }
         }
         if (out.isEmpty()) {
-            // 默认值与 vivo 一致
-            out.add("wifi");
-            out.add("cellular");
-            out.add("offline");
-            sink.log(Log.INFO, TAG, "connect children: pref empty, using default " + out);
+            // 设置里为空时，vivo 会回落到**资源** string 0x77130b36
+            // （getConnectGroupTileValue 的 smali L2393-2440：为空 -> ctx.getString(0x77130b36)），
+            // 该资源 = wifi,cellular,bluetooth,offline,nfc,hotspot,vivo_share,data_switch。
+            //
+            // 注意不要用 "wifi,cellular,offline" —— 那是 sps=true 分支的硬编码值
+            // （L2361-2369），不是普通路径的默认。
+            for (String d : CONNECT_GROUP_RESOURCE_DEFAULT) out.add(d);
+            sink.log(Log.INFO, TAG, "connect children: setting empty, resource default " + out);
         } else {
             sink.log(Log.INFO, TAG, "connect children from settings: " + out);
         }
