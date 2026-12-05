@@ -643,3 +643,53 @@ boolean hasChildRecyclerView() {
 
 诊断模块 `CcGroupExpand` 会在 repo 构造时把完整配置 JSON 写到
 `/sdcard/originchanger_layout.json`，并逐项打印，届时一看即知。
+
+
+---
+
+## 十二、三种入口样式的实现状态
+
+已把方案 A / B 都实现，用常量切换，用户选一个即可。
+
+| 常量 | 值 | 效果 |
+|---|---|---|
+| `ENABLE_HOTZONE` | `false` | 是否挂载入口 |
+| `VISIBLE_BUTTON` | `false` | `false`=方案B 透明热区；`true`=方案A 可见按钮 |
+| `ALLOW_MUTATION` | `false` | 是否真的改配置 |
+
+### 方案 B（已实现，默认）
+
+`br_container` 上加一个全透明 `View`，撑满容器，`setOnClickListener` 触发展开/收起。
+**完全不影响现有观感**，风险最低。
+
+### 方案 A（已实现，可选）
+
+`CcExpandButton` —— 纯代码绘制的圆形按钮，不使用任何图片资源：
+
+- 底色 `0x1FFFFFFF` 半透明白，与未激活小磁贴一致
+- 四角箭头用 `Path` 画，线宽/臂长/折角都是**相对尺寸的比例**，自适应任意边长
+- `setExpanded(true)` 时臂长缩到 0.62x，形成"收拢"观感
+- 边长取 `QsUtils.getFixedDimensionPixelSize(0x77071fdd)`
+  （`SIZE_1x1_CONNECT_GROUP_ITEM` = 46dp），失败则 dp 兜底
+
+打开方式：`VISIBLE_BUTTON = true` + `ENABLE_HOTZONE = true`。
+
+### 方案 C（未实现）
+
+展开入口放到 `top_label` 区域或长按触发。暂不实现，等 A/B 效果确认后再说。
+
+### 点击行为（两个方案共用）
+
+```java
+onClick:
+    boolean grouped = isGrouped();          // items 里是否还有 connect_group
+    ok = grouped ? expand(sink) : collapseToGroup(sink);
+    if (v instanceof CcExpandButton) ((CcExpandButton) v).setExpanded(!grouped);
+```
+
+即**一下展开、再一下收起**，与 HC 那个按钮的行为对齐。
+
+### 当前编译产物
+
+`out\BatteryHollow.apk` = 184944 字节，构建通过。
+所有变更开关默认关闭 —— 装上去也不会改动用户的磁贴布局。
