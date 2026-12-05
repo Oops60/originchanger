@@ -66,6 +66,43 @@ final class CcGridTuner {
     /** SIZE_1x2 高（原生 56dp） */
     static final int RES_TILE_1X2_H = 0x77071fe5;
 
+    // ── 二级菜单滑条（长按滑条弹出的详情面板）─────────────────────
+    //
+    // 实测：seekbar_container = 440x1200 px = 110x300 dp
+    // 布局 vivo_brightness_tile_detail_layout_merge.xml:
+    //   VivoQsBrightnessDetailSeekBar
+    //     layout_width  = vivo_qs_brightness_detail_seekbar_width  = 110dp
+    //     layout_height = vivo_qs_brightness_detail_seekbar_height = 300dp
+    // 所以 XML 的 110x300 是生效值。
+    //
+    // 另有两个资源在代码里被用于覆盖（VivoQsBrightnessDetail L2162-2192）：
+    //   0x77071cc3 vivo_qs_brightness_detail_width_combine  = 300dp
+    //   0x77071cba vivo_qs_brightness_detail_height_combine = 100dp
+    // 这两个可能是横屏/其他分支使用，一并登记便于排查。
+
+    /** 二级菜单滑条宽（110dp） */
+    static final int RES_DETAIL_SB_W = 0x77071cbd;
+    /** 二级菜单滑条高（300dp） */
+    static final int RES_DETAIL_SB_H = 0x77071cbc;
+    /** 详情 combine 宽（300dp） */
+    static final int RES_DETAIL_CW = 0x77071cc3;
+    /** 详情 combine 高（100dp） */
+    static final int RES_DETAIL_CH = 0x77071cba;
+
+    /**
+     * 二级菜单滑条尺寸（dp）。
+     *
+     * 原生：110dp 宽 × 300dp 高（竖向）
+     * 目标：保持主界面滑条的宽度基准 62.3dp，
+     *       高度按 iOS 竖向滑条比例 140dp（与主界面一致）
+     *
+     * 这样主界面和二级菜单的滑条宽度一致，视觉连贯。
+     */
+    private static final float DETAIL_SB_W_DP = 133.5f;   // 300dp x (62.3/140) = 控制中心宽高比
+    private static final float DETAIL_SB_H_DP = 300.0f;   // 保持二级菜单原长度
+    /** combine 分支同样处理 */
+    private static final float DETAIL_C_H_DP = 300.0f;
+
     // ── 尺寸体系（静态分析实证，2026-12-05）────────────────────────────
     //
     // vivo 的磁贴宽度遵循统一公式：
@@ -235,6 +272,7 @@ final class CcGridTuner {
     private static final boolean ENABLE_TILE_1X1 = true;
     private static final boolean ENABLE_TILE_2X2 = true;    // 对连接卡有效（路径A），媒体卡无效（路径B）
     private static final boolean ENABLE_TILE_1X2 = true;
+    private static final boolean ENABLE_DETAIL_SLIDER = false;   // 全量 Resources hook 风险太大，已停用
     private static final boolean ENABLE_TILE_4X1 = true;
     private static final boolean ENABLE_TILE_2X1 = true;
     private static final boolean ENABLE_CG_ITEM = true;
@@ -284,11 +322,53 @@ final class CcGridTuner {
             hooked += hookInt(xposed, cls, "getFixedDimensionPixelOffset", sink);
             hooked += hookInt(xposed, cls, "getFixedDimensionPixelSize", sink);
             hooked += hookFloat(xposed, cls, "getFixedDimension", sink);
+            hookResourcesDimens(xposed, sink);
             sink.log(Log.INFO, TAG, "CcGridTuner installed, hooked=" + hooked
                     + " spacing=" + GRID_SPACING_DP + "dp"
                     + (PASSTHROUGH ? " [passthrough]" : ""));
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "CcGridTuner install skip: " + t);
+        }
+    }
+
+    /**
+     * 拦截 Resources 的 dimen 读取，用于布局 XML 里直接写 @dimen 的部件。
+     *
+     * QsUtils.getFixedDimensionPixelSize 只覆盖代码里主动调用的情况；
+     * 二级菜单滑条在布局里直接写
+     *   layout_width="@dimen/vivo_qs_brightness_detail_seekbar_width"
+     * 由 LayoutInflater 解析，走的正是 Resources.getDimensionPixelSize，
+     * 所以必须在这一层拦。
+     *
+     * 安全措施：只处理登记过的 id，其余原样放行；异常一律吞掉不影响系统。
+     */
+    private static void hookResourcesDimens(final XposedInterface xposed,
+                                            final CcBigCardCorner.LogSink sink) {
+        if (!ENABLE_DETAIL_SLIDER) return;
+        try {
+            Class<?> res = android.content.res.Resources.class;
+            final Method m = res.getDeclaredMethod("getDimensionPixelSize", int.class);
+            m.setAccessible(true);
+            xposed.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object base = chain.proceed();
+                    try {
+                        Object arg = chain.getArg(0);
+                        if (!(arg instanceof Integer)) return base;
+                        int id = (Integer) arg;
+                        int orig = (base instanceof Integer) ? (Integer) base : 0;
+                        int want = tunedPx(id, orig);
+                        if (want != orig) return want;
+                    } catch (Throwable t) {
+                        Safety.fail("resources-dimen", t);
+                    }
+                    return base;
+                }
+            });
+            sink.log(Log.INFO, TAG, "Resources.getDimensionPixelSize hooked (detail slider)");
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "Resources dimen hook skip: " + t);
         }
     }
 
@@ -393,6 +473,10 @@ final class CcGridTuner {
             case RES_TILE_2X2_H: return "tile_2x2_height";
             case RES_TILE_1X2_W: return "tile_1x2_width";
             case RES_TILE_1X2_H: return "tile_1x2_height";
+            case RES_DETAIL_SB_W: return "detail_sb_width";
+            case RES_DETAIL_SB_H: return "detail_sb_height";
+            case RES_DETAIL_CW: return "detail_combine_width";
+            case RES_DETAIL_CH: return "detail_combine_height";
             case RES_TILE_4X1_W: return "tile_4x1_width";
             case RES_TILE_4X1_H: return "tile_4x1_height";
             case RES_CG_ITEM_W: return "connect_item_width";
@@ -448,6 +532,25 @@ final class CcGridTuner {
         if (resId == RES_TILE_1X2_H) {
             if (!ENABLE_TILE_1X2) return origPx;
             return scaleTo(origPx, 56f, TILE_1X2_H_DP);
+        }
+        // 二级菜单滑条（长按滑条弹出的详情面板）
+        // 原生 110dp 宽 x 300dp 高（竖向大滑条）
+        // 主界面滑条已是 62.3dp 宽，这里也用同一宽度基准
+        if (resId == RES_DETAIL_SB_W) {
+            if (!ENABLE_DETAIL_SLIDER) return origPx;
+            return scaleTo(origPx, 110f, DETAIL_SB_W_DP);
+        }
+        if (resId == RES_DETAIL_SB_H) {
+            if (!ENABLE_DETAIL_SLIDER) return origPx;
+            return scaleTo(origPx, 300f, DETAIL_SB_H_DP);
+        }
+        if (resId == RES_DETAIL_CW) {
+            if (!ENABLE_DETAIL_SLIDER) return origPx;
+            return scaleTo(origPx, 300f, DETAIL_SB_W_DP);
+        }
+        if (resId == RES_DETAIL_CH) {
+            if (!ENABLE_DETAIL_SLIDER) return origPx;
+            return scaleTo(origPx, 100f, DETAIL_C_H_DP);
         }
         if (resId == RES_TILE_4X1_W) {
             if (!ENABLE_TILE_4X1) return origPx;

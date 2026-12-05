@@ -1,61 +1,38 @@
 package com.vivo.batteryhollow;
 
 import android.util.Log;
+import android.view.View;
 
 import io.github.libxposed.api.XposedInterface;
 
 /**
- * 修正编辑态下部件宽度回退的问题 —— 直接改布局总控 QSPanelGridConfig。
+ * 二级菜单动画起点探测（只读）。
  *
- * ── 问题现象（uiautomator 实测）──────────────────────────
- *   普通态  滑条 249x560、2x2 卡 553x562、1x2 胶囊 553x248
- *   编辑态  滑条 224x560、2x2 卡 528x562、1x2 胶囊 528x248
- *   宽度全部回退到原生，高度保持正确。
+ * ── 问题 ──────────────────────────────────────────────────
+ *   长按滑条 → 二级菜单展开时，滑条从**主界面的旧尺寸**开始放大。
+ *   主界面滑条已被改成 62.3dp 宽（249px），但动画起点仍按旧值算。
  *
- * ── 已排除的三条路（都有日志实证）─────────────────────────
- * 1. QsExtKt.getFixedDimensionPixelSize —— 纯转发到 QsUtils，已覆盖。
- * 2. VivoQSConnectGroupEditView$Companion.getTileViewWidth —— hook 后未触发。
- * 3. getFixedDimensionPixelSize 本身 —— 编辑态期间零调用日志，
- *    说明编辑态根本不读这些 dimen 资源。
+ * ── 已定位的链路 ──────────────────────────────────────────
+ *   BaseDetailLayout（smali L1434-1454）:
+ *     mFromHeight = VivoQsTransitionLayout.getFromHeight()
+ *                 = ((VivoSuperQSTileViewImpl) mFrom).getIconWithBackground().getMeasuredHeight()
+ *     mFromWidth  = VivoQsTransitionLayout.getFromWidth()
+ *                 = ((VivoQSTileView) mFrom).getViewWidth()
+ *                 = View.getWidth()            ← 实时宽度，按理说应该是 249
  *
- * ── 真正的原因 ──────────────────────────────────────────
- * 编辑态用独立的 RecyclerView + GridLayoutManager 重新排列部件，
- * 格子宽度来自 QSPanelGridConfig.columnWidthPx（静态字段），
- * 而不是逐个读 dimen 资源。
- *
- *   columnWidthPx = (gridWidth - 3*columnGapPx) / 4
- *
- * 普通态下部件由我的资源拦截撑大，编辑态按 columnWidthPx 重排，
- * 于是回到「原始列宽」——这就是宽度回退的来源。
- *
- * ── 解决 ────────────────────────────────────────────────
- * 把 QSPanelGridConfig 的 columnWidthPx 设成与之一致的值：
- *   目标列宽 = 62.3dp
- * 同时保持 columnGapPx 不变，使 4 列排布自洽：
- *   4*62.3 + 3*13.7 = 290.4dp，容器 304dp，左右各留 6.8dp。
- *
- * 注意：这是全局静态字段，会影响所有读取它的布局计算（含拖拽）。
- * 所以只改 columnWidthPx，不动 gridWidth / rowHeightPx，风险最小。
+ * 本模块只打印这两个方法的实际返回值，以及 mFrom 的类型和尺寸，
+ * 用来判断是取了旧值，还是别处覆盖。
  */
 final class CcEditModeSize {
 
-    private static final String TAG = "CcEditModeSize";
+    private static final String TAG = "CcAnimProbe";
 
-    private static final String CLS_GRID_CONFIG =
-            "com.vivo.systemuiplugin.android.systemui.qs.utils.QSPanelGridConfig";
+    private static final String CLS_TL =
+            "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsTransitionLayout";
 
-    private static final String CLS_QS_FRAGMENT =
-            "com.vivo.systemuiplugin.systemui.qs.VivoQSFragment";
+    private static final boolean ENABLED = true;
 
-    /** 目标列宽（dp），与 CcGridTuner 的 COL_W_DP 一致 */
-    private static final float COL_W_DP = 62.3f;
-
-    /** 目标列间距（dp） */
-    private static final float COL_GAP_DP = 13.7f;
-
-    private static final boolean ENABLED = false;   // 回滚：会破坏普通态宽度
-
-    private static final int LOG_LIMIT = 6;
+    private static final int LOG_LIMIT = 20;
     private static int logCount;
 
     private CcEditModeSize() {}
@@ -64,57 +41,85 @@ final class CcEditModeSize {
                         final CcBigCardCorner.LogSink sink) {
         if (!ENABLED || xposed == null || pluginCl == null) return;
         try {
-            // hook setColumnWidthPx / setColumnGapPx：vivo 每次重排都会重新赋值，
-            // 我们在它赋值后立刻改成目标值。
-            Class<?> cfg = Class.forName(CLS_GRID_CONFIG, false, pluginCl);
-            hookSetter(xposed, cfg, "setColumnWidthPx", COL_W_DP, sink, "columnWidth");
-            hookSetter(xposed, cfg, "setColumnGapPx", COL_GAP_DP, sink, "columnGap");
-            sink.log(Log.INFO, TAG, "CcEditModeSize installed (grid config)"
-                    + " colW=" + COL_W_DP + "dp gap=" + COL_GAP_DP + "dp");
+            Class<?> cls = Class.forName(CLS_TL, false, pluginCl);
+            final java.lang.reflect.Field fFrom = field(cls, "mFrom");
+            final java.lang.reflect.Field fPanel = field(cls, "mIsPanelTile");
+
+            hookOne(xposed, cls, "getFromWidth", fFrom, fPanel, sink);
+            hookOne(xposed, cls, "getFromHeight", fFrom, fPanel, sink);
+
+            sink.log(Log.INFO, TAG, "probe installed on getFromWidth/getFromHeight");
         } catch (Throwable t) {
-            sink.log(Log.WARN, TAG, "CcEditModeSize skip: " + t);
+            sink.log(Log.WARN, TAG, "skip: " + t);
         }
     }
 
-    private static void hookSetter(final XposedInterface xposed, Class<?> cls,
-                                   final String name, final float targetDp,
-                                   final CcBigCardCorner.LogSink sink,
-                                   final String label) {
+    private static void hookOne(final XposedInterface xposed, Class<?> cls,
+                                final String name,
+                                final java.lang.reflect.Field fFrom,
+                                final java.lang.reflect.Field fPanel,
+                                final CcBigCardCorner.LogSink sink) {
         try {
-            final java.lang.reflect.Method m = cls.getDeclaredMethod(name, float.class);
+            java.lang.reflect.Method m = null;
+            for (java.lang.reflect.Method cand : cls.getDeclaredMethods()) {
+                if (name.equals(cand.getName()) && cand.getParameterCount() == 0) {
+                    m = cand;
+                    break;
+                }
+            }
+            if (m == null) {
+                sink.log(Log.WARN, TAG, name + " not found");
+                return;
+            }
             m.setAccessible(true);
             xposed.hook(m).intercept(new XposedInterface.Hooker() {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object r = chain.proceed();
                     try {
-                        Object arg = chain.getArg(0);
-                        if (arg instanceof Float) {
-                            float density = 4f;
-                            try {
-                                density = android.content.res.Resources
-                                        .getSystem().getDisplayMetrics().density;
-                            } catch (Throwable ignored) {
-                            }
-                            float want = targetDp * density;
-                            float orig = (Float) arg;
-                            if (Math.abs(orig - want) > 0.5f) {
-                                if (logCount++ < LOG_LIMIT) {
-                                    sink.log(Log.INFO, TAG, label + " "
-                                            + orig + " -> " + want);
-                                }
-                                // Chain 无 setArg，改参数走 proceed(args)
-                                return chain.proceed(
-                                        new Object[]{Float.valueOf(want)});
+                        if (logCount++ >= LOG_LIMIT) return r;
+                        Object self = chain.getThisObject();
+                        String fromCls = "?";
+                        String fromSz = "?";
+                        boolean panel = false;
+                        if (self != null && fFrom != null) {
+                            Object from = fFrom.get(self);
+                            if (from instanceof View) {
+                                View v = (View) from;
+                                fromCls = v.getClass().getSimpleName();
+                                fromSz = v.getWidth() + "x" + v.getHeight()
+                                        + "/measured " + v.getMeasuredWidth()
+                                        + "x" + v.getMeasuredHeight();
                             }
                         }
+                        if (self != null && fPanel != null) {
+                            Object p = fPanel.get(self);
+                            panel = (p instanceof Boolean) && (Boolean) p;
+                        }
+                        sink.log(Log.INFO, TAG, name + " -> " + r
+                                + "  from=" + fromCls
+                                + " [" + fromSz + "]"
+                                + " isPanelTile=" + panel);
                     } catch (Throwable t) {
-                        Safety.fail("grid-config-" + name, t);
+                        Safety.fail("anim-probe", t);
                     }
-                    return chain.proceed();
+                    return r;
                 }
             });
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "hook " + name + " skip: " + t);
         }
+    }
+
+    private static java.lang.reflect.Field field(Class<?> cls, String name) {
+        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
     }
 }
