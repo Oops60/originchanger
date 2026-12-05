@@ -152,6 +152,8 @@ final class CcGroupExpand {
     private static java.lang.reflect.Constructor<?> sMCtorItem5; // TileLayoutItem(spec,size,slot,record,child)
     private static java.lang.reflect.Constructor<?> sMCtorSlot;  // TileSlot(row,col)
     private static Object sSize2x1;                              // TileSizeEnum.SIZE_2x1
+    private static Class<?> sPersistCfgCls;                      // qs.data.model.TileLayoutConfig
+    private static java.lang.reflect.Method sMPersistSave;       // saveTileLayoutConfig(persistCfg, cont)
 
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final CcBigCardCorner.LogSink sink) {
@@ -231,10 +233,28 @@ final class CcGroupExpand {
             } catch (Throwable t) {
                 sSize2x1 = null;
             }
+            // 持久化层：qs.data.model.TileLayoutConfig + saveTileLayoutConfig
+            try {
+                sPersistCfgCls = Class.forName(
+                        "com.vivo.systemuiplugin.systemui.qs.data.model.TileLayoutConfig",
+                        false, pluginCl);
+                for (java.lang.reflect.Method m : repoCls.getDeclaredMethods()) {
+                    if ("saveTileLayoutConfig".equals(m.getName())
+                            && m.getParameterCount() == 2
+                            && m.getParameterTypes()[0] == sPersistCfgCls) {
+                        m.setAccessible(true);
+                        sMPersistSave = m;
+                        break;
+                    }
+                }
+            } catch (Throwable t) {
+                sMPersistSave = null;
+            }
 
             sink.log(Log.INFO, TAG, "classes ready; mutation=" + ALLOW_MUTATION
                     + " atomic=" + (sMRelayout != null && sMSetValue != null
-                            && sMCtorItem5 != null && sSize2x1 != null));
+                            && sMCtorItem5 != null && sSize2x1 != null)
+                    + " persist=" + (sMPersistSave != null));
 
             if (ENABLE_DIAG) {
                 xposed.hook(repoCls.getDeclaredConstructors()[0])
@@ -394,13 +414,51 @@ final class CcGroupExpand {
 
             Object flow = sFUnderscoreFlow.get(repo);
             if (flow == null) return false;
+            // 先同步更新内存态（UI 立即刷新，顺序确定）
             sMSetValue.invoke(flow, cfg);
 
+            // 再异步落盘（内存态已生效，即使保存失败也不影响本次会话）
+            boolean persisted = persistConfig(repo, cfg);
+
             sink.log(Log.INFO, TAG, "atomic expand: " + items.size()
-                    + " -> " + ((java.util.List<?>) relaid).size() + " items");
+                    + " -> " + ((java.util.List<?>) relaid).size() + " items"
+                    + ", persisted=" + persisted);
             return true;
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "expandAtomic fail: " + t);
+            return false;
+        }
+    }
+
+    /**
+     * 把 mvvm 版配置持久化。
+     *
+     * 为什么需要转换：`saveTileLayoutConfig` 收的是**持久化层**
+     * `qs.data.model.TileLayoutConfig`，而运行时用的是 mvvm 版。
+     * 两版结构一致（Config 都只有 items；Item 都有 spec/size/slot；
+     * Slot 都有 row/column；枚举同名），所以用 repo 自带的 Gson
+     * 按字段名转换即可（mvvm 的 transient tileRecord 会被跳过）。
+     */
+    private static boolean persistConfig(Object repo, Object mvvmCfg) {
+        try {
+            java.lang.reflect.Field fGson = field((Class<?>) repo.getClass(), "gson");
+            if (fGson == null || sMPersistSave == null) return false;
+            Object gsonObj = fGson.get(repo);
+            if (gsonObj == null) return false;
+
+            java.lang.reflect.Method toJson =
+                    gsonObj.getClass().getMethod("toJson", Object.class);
+            String json = (String) toJson.invoke(gsonObj, mvvmCfg);
+            if (json == null) return false;
+
+            java.lang.reflect.Method fromJson =
+                    gsonObj.getClass().getMethod("fromJson", String.class, Class.class);
+            Object persistCfg = fromJson.invoke(gsonObj, json, sPersistCfgCls);
+            if (persistCfg == null) return false;
+
+            sMPersistSave.invoke(repo, persistCfg, null);
+            return true;
+        } catch (Throwable t) {
             return false;
         }
     }

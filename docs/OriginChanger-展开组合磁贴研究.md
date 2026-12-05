@@ -860,3 +860,59 @@ A/B/C/D 的执行顺序不确定 → 子磁贴插入位置可能错乱；
 > 数组化传参 `newInstance(new Object[]{...})` 避免连续 `null` 被当成 varargs。
 
 启动日志会打印 `atomic=true/false`，一眼看出原子路径是否可用。
+
+
+---
+
+## 十六、原子路径的持久化（跨模型 Gson 转换）
+
+### 问题
+
+`_tileLayoutConfigFlow.setValue(cfg)` **只更新内存态**，不落盘。
+vivo 里 setValue 与 `saveTileLayoutConfig` 是分离的（remove/add 内部各自会调 save）。
+如果只 setValue，重启后面板会回到组合态。
+
+### 两套模型结构一致，可 Gson 直转
+
+| 类 | mvvm 版 | 持久化层 qs.data.model |
+|---|---|---|
+| `TileLayoutConfig` | `List items` | `List items` |
+| `TileLayoutItem` | `spec` / `size` / `slot` / `childItems` / `tileRecord(transient)` | `spec` / `size` / `slot` |
+| `TileSlot` | `row` / `column` | `row` / `column` |
+| `TileSizeEnum` | `SIZE_2x1` … | `SIZE_2x1` … |
+
+字段名一一对应，mvvm 多出的 `tileRecord` 是 **transient**（Gson 默认跳过），
+`childItems` 在持久化层不存在（Gson 反序列化时忽略多余字段）——
+所以 **`gson.toJson(mvvm)` → `gson.fromJson(json, qs.data.model.TileLayoutConfig.class)` 可以无损转换**。
+
+### 实现
+
+```java
+private static boolean persistConfig(Object repo, Object mvvmCfg) {
+    Gson gson = repo.gson;
+    String json = gson.toJson(mvvmCfg);
+    Object persistCfg = gson.fromJson(json, qs.data.model.TileLayoutConfig.class);
+    repo.saveTileLayoutConfig(persistCfg, null);   // suspend，传 null continuation
+    return true;
+}
+```
+
+`expandAtomic` 的顺序：
+
+```java
+sMSetValue.invoke(flow, cfg);        // 1 同步更新内存（UI 立即刷新）
+boolean persisted = persistConfig(repo, cfg);   // 2 异步落盘
+log("atomic expand: n -> m items, persisted=" + persisted);
+```
+
+**内存态先成功，落盘失败也不影响本次会话**，重启才回退，属于软降级。
+
+### 启动日志里的三个自检位
+
+```
+classes ready; mutation=false atomic=true persist=true
+```
+
+- `atomic`：relayoutItems / setValue / 5参构造 / SIZE_2x1 是否全部绑定成功
+- `persist`：`saveTileLayoutConfig` 是否找到
+两者任一为 false，展开会自动退回旧的多次异步路径。
