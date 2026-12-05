@@ -1216,3 +1216,120 @@ QS 容器重建磁贴
 
 因为走的是真实订阅链，`setValue` 之后 UI 会**立即**重建磁贴列表，
 可能伴随一次布局动画。这是预期行为，与用户手动编辑磁贴时的表现一致。
+
+
+---
+
+## 二十一、★★ HC 真实实现（源码级，推翻此前假设）
+
+> 第 15 轮。找到了 HyperChanger 的 Kotlin 源码：
+> `D:\rom\hyperchanger_src\app\src\main\java\btm\m\os4\systemuihook\ControlCenterConnectivityWidgetHook.kt`（2351 行）。
+
+### HC 不是"重排布局"，而是"弹浮层"
+
+**核心方法 `showExpandedOverlay(card, state)` L1657：**
+
+```kotlin
+1. dismissExpandedOverlay(immediate = true)              // 先关掉旧的
+2. setTileBindingsListening(cardState, true)             // 开始监听磁贴状态
+3. overlayRoot = FrameLayout(context)                    // 全屏透明覆盖层
+       alpha = 0f                                        // 从透明淡入
+       elevation = 24dp
+       点击空白 → dismissExpandedOverlay(false)
+       KEYCODE_BACK → dismissExpandedOverlay(false)
+4. scrollView = ScrollView(...)                          // 可滚动
+5. stack = LinearLayout(VERTICAL)                        // 垂直堆叠
+6. addGroupOverlayRows(...)                              // 往里塞磁贴行
+7. host.addView(overlayRoot, MATCH_PARENT × MATCH_PARENT)
+8. 原主面板淡出：alpha → 0, scale → 0.95, 180ms DecelerateInterpolator
+```
+
+### 浮层里的磁贴样式（`addGroupOverlayRows` L1932）
+
+```kotlin
+group.expandedRows().forEachIndexed { index, slots ->
+    row = LinearLayout
+    slots.forEachIndexed { column, slotIndex ->
+        style = group.expandedStyles[slotIndex]        // 三种样式
+        width  = if (style == PILL) totalWidth else halfWidth    // 通栏 / 半栏
+        height = if (style == SQUARE) halfWidth else pillHeight  // 正方 / 药丸
+        row.addView(buildExpandedXxxCard(...), LayoutParams(width, height))
+    }
+    stack.addView(row)
+}
+```
+
+样式常量 `CcGroupExpandedStyle`：
+
+| 样式 | 宽 | 高 |
+|---|---|---|
+| `PILL` | 通栏 `totalWidth` | `pillHeight` = 72dp |
+| `SQUARE` | 半栏 `halfWidth` | 半栏 `halfWidth` |
+| `COMPACT` | 通栏 | 72dp（紧凑） |
+
+尺寸常量（L1709-1714）：
+
+```kotlin
+totalWidth = min(dp(344), host.width - dp(32))     // 组合卡
+rowGap     = dp(12)
+colGap     = dp(12)
+halfWidth  = (totalWidth - colGap) / 2
+pillHeight = dp(72)
+```
+
+### HC 还自己画了整个 2x2 卡片
+
+同一文件里还有一整套自绘逻辑：
+
+| 方法 | 作用 |
+|---|---|
+| `layoutConnectivityWidget` L753 | 手动 layout 整个控件 |
+| `layoutWidgetChildren` L767 | 手动摆子元素 |
+| `layoutCircle` L786 | 摆圆形磁贴（x, y, size, iconRatio） |
+| `makeCircle` L662 | 创建圆形视图 `CircleSlotViews` |
+| `ensureWidgetViews` L634 | 往卡片里塞自己的 FrameLayout |
+| `colX` / `miniColX` L780/935 | 手动算列坐标（含 RTL 处理） |
+
+**HC 基本是绕开了 HyperOS 的布局系统，自己从头画了一遍。**
+
+### 与当前 OriginChanger 方案的对比
+
+| | HC（浮层方案） | OriginChanger（API 重排方案） |
+|---|---|---|
+| 展开表现 | 弹全屏浮层，原面板淡出到 0.95 | 磁贴原地变成独立 2x1 卡片 |
+| 实现手段 | 自绘 View + 手动 layout | `removeSpecsFromOuterLayout` + `addTileToOuterLayout` |
+| 是否持久 | 否（关掉即恢复） | **是**（写进 `sysui_qs_tiles_layout`） |
+| 磁贴外观 | 自绘（可完全照 iOS） | 系统原生磁贴 |
+| 改动量 | 很大（整套绘制） | 小（几十行） |
+| 风险 | 低（只加 View，不碰配置） | 中（改系统配置，但有备份） |
+| 与系统一致性 | 低 | **高** |
+
+### 为什么两者路线不同
+
+- **HyperOS** 的 QS 布局不易从外部改写 → HC 只能自绘
+- **OriginOS** 的 `MergedQSTileLayoutRepository` 提供了官方的
+  `addTileToOuterLayout` / `removeSpecsFromOuterLayout` API → 可以真正改布局
+
+所以**不是 HC 不想改布局，而是它的宿主不给这个口子**。OriginOS 这边既然有官方 API，
+用原生磁贴重排比自绘浮层更贴合系统、也更容易长期维护。
+
+### 但 HC 有几个值得借鉴的点
+
+1. **返回键关闭** —— `setOnKeyListener` 拦 `KEYCODE_BACK`
+2. **点击空白关闭** —— `overlayRoot.setOnClickListener`
+3. **原面板同步淡出** —— `alpha→0, scale→0.95, 180ms Decelerate`，
+   让"展开"有明确的视觉因果
+4. **状态同步** —— 展开时 `setTileBindingsListening(true)`，关闭时 `false`
+5. **防重入** —— 每次展开先 `dismissExpandedOverlay(immediate = true)`
+
+### 待用户决策
+
+以下是一个**方向选择**，需要用户确认：
+
+| 方案 | 说明 |
+|---|---|
+| **A（当前已实现）** | 用 OriginOS 官方 API 重排，磁贴变独立 2x1 卡片，持久生效 |
+| **B（照 HC）** | 弹浮层展示，原面板淡出，不持久 |
+
+当前代码是 A。如果用户更想要 HC 那种"浮层铺开"的观感，需要另写一套
+（工作量大，但视觉上更接近 HC / iOS）。
