@@ -219,3 +219,83 @@ setFrom(p2);   // p2 = 传入的 View = QSTileView（用户点击的那个 tile�
 
 注意：之前 `getFromWidth` 零触发极可能是 ClassLoader 用错了——
 `VivoQsTransitionLayout` 在 `smali_classes3`，与 `smali` 不在同一个 CL。
+
+
+---
+
+## 2026-12-06 凌晨：找到收缩的真正计算式（纯静态，重大突破）
+
+> 这一节推翻了之前"动画起点取 56dp"的推测。真正的收缩来自 scaleX 计算。
+
+### 关键：VivoQsBarDetail.showWithAnim 里的目标 scaleX
+
+`VivoQsBarDetail`（brightness/volume detail 宿主）有两类滑条：
+- `mHost`  = 一级菜单里的真滑条（我改成 62.3dp/249px）
+- `mBar`   = 二级面板里的真滑条（120dp/480px）
+- `mFakeBar` = 动画用的假滑条（"动画滑条"）
+
+`showWithAnim()` L2735-2767 计算 v10：
+
+```java
+boolean merged = isMergedCtrlCenter;   // 融合控制中心
+float v4 = 1.0f;
+if (merged) {
+    if (mHost == null) v3 = 1.0f;
+    else v3 = mHost.getScaleX();       // ★ 一级宿主滑条的 scaleX
+}
+v10 = v3;                              // scaleX 系数
+```
+
+`showWithAnim()` L2887-2920 计算目标 scaleX：
+
+```java
+int fromWidth = mFrom.getWidth();      // 一级 tile 宽度
+float v3 = fromWidth * v10;            // ★ 乘上 mHost 的 scaleX
+int barWidth = mBar.getWidth();        // 二级滑条宽度 480px
+float scaleX_target = v3 / barWidth;   // = fromWidth * hostScaleX / barWidth
+initFakeIcon(scaleX_target, scaleY_target);
+```
+
+动画 lambda（`$r8$lambda$SDO9...`）L68-101 每帧：
+
+```java
+float sx = getByLine(1.0f, p1, t);    // p1 = scaleX_target
+view.setScaleX(sx);                    // ★ 从 1.0 收缩到 scaleX_target
+view.setScaleY(getByLine(1.0f, p2, t));
+```
+
+### 完整因果链
+
+1. 用户触摸/长按时，液态弹簧 `applySoftEffectScale` 给 host 所在的
+   `GridItemContainer` 设了 `scaleX = (offset+w)/w < 1`（就是用户说的
+   "左边不变、右边往左缩"，pivotX=0）。
+2. 展开动画 `showWithAnim` 读 `mHost.getScaleX()`（此时 < 1）。
+3. `scaleX_target = fromWidth × hostScaleX / barWidth` 因此偏小。
+4. 动画把假条从 1.0 收缩到这个偏小值 → "先收缩"。
+5. 原生 56dp 时这个比例恰好视觉无跳变；改成 249px 后比例失衡，跳变明显。
+
+### 用户原话逐字（关键线索）
+
+> 「滑条和动画滑条切换跳变时，就是收缩的效果，如果不改滑条宽度，这个就正常。
+>  但我需要滑条宽度，所以我需要你弄好动画」
+
+"滑条"= mHost/mBar（真滑条），"动画滑条"= mFakeBar（假滑条）。
+
+### 修复方向（待验证）
+
+不是改 getFromWidth，而是让 `scaleX_target` 不受 mHost 瞬时 scaleX 影响：
+- 方案 A：hook `VivoQsBarDetail.showWithAnim()`，把 v10（=mHost.getScaleX()）
+  强制当成 1.0 参与计算。
+- 方案 B：hook `mHost.getScaleX()` 在动画期间返回 1.0（需精确限定调用来源，
+  风险高，可能影响液态弹簧本身）。
+- 方案 C：hook 动画 lambda 的 p1，把 scaleX_target 修正为
+  `fromWidth / barWidth`（即假设 hostScaleX=1）。
+
+方案 A/C 更安全（精确方法，非全局 View hook）。
+
+### 注意：这与 width 改动的耦合
+
+`fromWidth` = mFrom.getWidth() = 249px（改后）。`barWidth` = 480px。
+若 hostScaleX=1，scaleX_target = 249/480 = 0.519。
+若 hostScaleX=0.69（液态弹簧收缩中），scaleX_target = 249*0.69/480 = 0.358。
+后者收缩更明显。需实机确认动画开始时 hostScaleX 的真实值。
