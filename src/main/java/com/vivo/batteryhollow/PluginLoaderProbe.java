@@ -378,6 +378,12 @@ final class PluginLoaderProbe {
                         use.log(priority, tag, msg);
                     }
                 });
+                CcDetailSliderShape.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
                 CcMediaCardCornerRadius.install(api, cl, new CcBigCardCorner.LogSink() {
                     @Override
                     public void log(int priority, String tag, String msg) {
