@@ -158,6 +158,7 @@ final class CcGroupExpand {
     // ── 原子展开路径所需 ───────────────────────────────────────
     private static java.lang.reflect.Method sMRelayout;          // access$relayoutItems(static)
     private static java.lang.reflect.Field sFUnderscoreFlow;     // _tileLayoutConfigFlow
+    private static java.lang.reflect.Field sFPublicFlow;         // tileLayoutConfigFlow (StateFlow)
     private static java.lang.reflect.Method sMSetValue;          // MutableStateFlow.setValue
     private static java.lang.reflect.Constructor<?> sMCtorItem3; // TileLayoutItem(spec,size,slot)
     private static java.lang.reflect.Constructor<?> sMCtorSlot;  // TileSlot(row,col)
@@ -181,7 +182,19 @@ final class CcGroupExpand {
 
             final java.lang.reflect.Field fGson = field(repoCls, "gson");
             final java.lang.reflect.Field fFlow = field(repoCls, "tileLayoutConfigFlow");
-            sMGetValue = findMethod(fFlow == null ? null : fFlow.getType(), "getValue");
+            // 优先用 StateFlow 接口上的 getValue —— 这样对
+            // tileLayoutConfigFlow(StateFlow) 和 _tileLayoutConfigFlow(MutableStateFlow)
+            // 两个实例都能调用。退回到字段声明类型。
+            sMGetValue = null;
+            try {
+                Class<?> stateFlow = Class.forName(
+                        "kotlinx.coroutines.flow.StateFlow", false, pluginCl);
+                sMGetValue = findMethod(stateFlow, "getValue");
+            } catch (Throwable ignored) {
+            }
+            if (sMGetValue == null) {
+                sMGetValue = findMethod(fFlow == null ? null : fFlow.getType(), "getValue");
+            }
             // data.model.TileLayoutItem 是极简 Kotlin data class：
             //   只有 <init>(spec,size,slot)、copy$default 和 equals/hashCode/toString，
             //   **没有任何 getter**，字段是 public final，直接读。
@@ -211,6 +224,7 @@ final class CcGroupExpand {
                 }
             }
             sFUnderscoreFlow = field(repoCls, "_tileLayoutConfigFlow");
+            sFPublicFlow = field(repoCls, "tileLayoutConfigFlow");
             sMSetValue = findMethod1(
                     sFUnderscoreFlow == null ? null : sFUnderscoreFlow.getType(),
                     "setValue", Object.class);
@@ -624,9 +638,13 @@ final class CcGroupExpand {
     }
 
     private static java.util.List<?> currentItems(Object repo) throws Throwable {
-        Object flow = field(CLS_REPO, sRepo, "tileLayoutConfigFlow");
-        Object cfg = (flow == null || sMGetValue == null) ? null : sMGetValue.invoke(flow);
-        if (cfg == null || sFItems == null) return null;
+        if (repo == null || sFPublicFlow == null || sMGetValue == null || sFItems == null) {
+            return null;
+        }
+        Object flow = sFPublicFlow.get(repo);          // tileLayoutConfigFlow (StateFlow)
+        if (flow == null) return null;
+        Object cfg = sMGetValue.invoke(flow);
+        if (cfg == null) return null;
         Object items = sFItems.get(cfg);
         return (items instanceof java.util.List) ? (java.util.List<?>) items : null;
     }
@@ -1033,6 +1051,7 @@ final class CcGroupExpand {
 
     private static java.lang.reflect.Method findMethod(Class<?> cls, String name) {
         if (cls == null) return null;
+        // 先沿类/父类链找
         for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
             for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
                 if (m.getName().equals(name) && m.getParameterCount() == 0) {
@@ -1041,7 +1060,34 @@ final class CcGroupExpand {
                 }
             }
         }
+        // 再找接口方法（StateFlow.getValue 这类声明在接口上）
+        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
+            for (Class<?> itf : allInterfaces(c)) {
+                for (java.lang.reflect.Method m : itf.getDeclaredMethods()) {
+                    if (m.getName().equals(name) && m.getParameterCount() == 0) {
+                        m.setAccessible(true);
+                        return m;
+                    }
+                }
+            }
+        }
         return null;
+    }
+
+    /** 递归收集一个类实现的所有接口。 */
+    private static java.util.List<Class<?>> allInterfaces(Class<?> cls) {
+        java.util.List<Class<?>> out = new java.util.ArrayList<>();
+        java.util.ArrayDeque<Class<?>> queue = new java.util.ArrayDeque<>();
+        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
+            for (Class<?> itf : c.getInterfaces()) queue.add(itf);
+        }
+        while (!queue.isEmpty()) {
+            Class<?> itf = queue.poll();
+            if (itf == null || out.contains(itf)) continue;
+            out.add(itf);
+            for (Class<?> sup : itf.getInterfaces()) queue.add(sup);
+        }
+        return out;
     }
 
     private static java.lang.reflect.Method findMethod1(Class<?> cls, String name,
