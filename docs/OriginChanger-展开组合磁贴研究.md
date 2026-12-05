@@ -583,3 +583,63 @@ static boolean collapse(LogSink sink, List<String> childSpecs) {
 4. 看 logcat `CcGroupExpand` 打印的 items 与 connect_group 子项
 5. **确认结构后**，把 `ALLOW_MUTATION` / `ENABLE_HOTZONE` 置 true，重新编译部署
 6. 首次点击前先确认 `/sdcard/originchanger_layout.backup.json` 已生成
+
+
+---
+
+## 十一、风险排除：checkLayoutSupport 与 hasChildRecyclerView
+
+> 2026-12-06 凌晨。这两项原本是"可能导致展开失败"的最大不确定，现已排除。
+
+### checkLayoutSupport 不会拒绝展开
+
+`SuperQSTileRepository.checkLayoutSupport(cfg, key)` L285 起：
+
+```java
+for (TileLayoutItem item : cfg.getItems()) {
+    if (!"recycle_group".equals(item.getSpec())) continue;      // L393-405
+    for (TileLayoutItem child : item.getChildItems()) {          // L409-417
+        if (!QsExtKt.isCustomTile(child.getSpec())) continue;    // L475-483
+        if (!VivoCustomTile.isComponentExists(ctx, child.getSpec())) {
+            log("custom tile component missing, remove: " + spec);   // L526
+            // 剔除该项
+        }
+    }
+}
+```
+
+**只有 `recycle_group` 的子项、且是"自定义磁贴"且组件已卸载时才会被剔除。**
+
+`wifi` / `cellular` / `offline` / `bluetooth` / `airplane` / `location` 等
+都是系统标准磁贴，`isCustomTile()` 返回 false，**直接放行**。
+
+→ **展开操作不会被 checkLayoutSupport 拒绝。** ✅
+
+### hasChildRecyclerView 只对 recycle_group 为真
+
+`TileLayoutConfig.hasChildRecyclerView()` L872 起：
+
+```java
+boolean hasChildRecyclerView() {
+    for (TileLayoutItem item : items) {
+        if ("recycle_group".equals(item.getSpec())) return true;   // L944-960
+    }
+    return false;
+}
+```
+
+→ `connect_group` **不使用**子 RecyclerView，它是由
+`top_container` / `bl_container` / `br_container` 三个 FrameLayout
+直接承载子 View。
+
+→ 移除 `connect_group` 后**不会留下悬空的子 RecyclerView**。 ✅
+
+### 剩余唯一未验证项
+
+只剩一项必须上机才能确认：
+
+**`connect_group` 的实际 `childItems` 内容** —— 具体有几个子 spec、
+各自什么 size/slot、`top_container` 里是否横排了两个磁贴。
+
+诊断模块 `CcGroupExpand` 会在 repo 构造时把完整配置 JSON 写到
+`/sdcard/originchanger_layout.json`，并逐项打印，届时一看即知。
