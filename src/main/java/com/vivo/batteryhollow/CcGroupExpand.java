@@ -82,13 +82,20 @@ final class CcGroupExpand {
 
     /**
      * 连接类磁贴白名单（用于收起时识别哪些 spec 属于连接组）。
-     * 来源：pref vivo_super_qs_connect_group_tiles 的默认值
-     *       "wifi,cellular,offline"，加上 vivo 连接组常包含的项。
+     *
+     * 来源一：资源 string `vivo_super_qs_connect_group_tiles`
+     *         = "wifi,cellular,bluetooth,offline,nfc,hotspot,vivo_share,data_switch"
+     * 来源二：`getConnectGroupTileValue(sps=true)` 的硬编码默认值
+     *         = "wifi,cellular,offline"
+     * 这里取两者的并集，并补上连接组常见的 airplane / location。
      */
     private static final java.util.Set<String> CONNECT_SPECS =
             new java.util.HashSet<>(java.util.Arrays.asList(
-                    "wifi", "cellular", "offline", "airplane", "bluetooth",
-                    "location", "nfc", "hotspot", "vpn"));
+                    // 资源 vivo_super_qs_connect_group_tiles 的 8 项
+                    "wifi", "cellular", "bluetooth", "offline",
+                    "nfc", "hotspot", "vivo_share", "data_switch",
+                    // 常见补充
+                    "airplane", "location"));
 
     /** 子磁贴展开后用的尺寸：2x1 = 一行两个，最接近 HC 宣传图 */
     private static final String EXPAND_SIZE = "SIZE_2x1";

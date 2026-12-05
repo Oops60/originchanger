@@ -693,3 +693,64 @@ onClick:
 
 `out\BatteryHollow.apk` = 184944 字节，构建通过。
 所有变更开关默认关闭 —— 装上去也不会改动用户的磁贴布局。
+
+
+---
+
+## 十三、连接组的完整 spec 列表与数量约束（新发现）
+
+### 资源实证
+
+```xml
+<!-- res/values/strings.xml -->
+<string name="vivo_super_qs_connect_group_tiles">
+  wifi,cellular,bluetooth,offline,nfc,hotspot,vivo_share,data_switch
+</string>
+<string name="vivo_super_connect_group_tile_min_count_tip">
+  Keep at least 3 switches        <!-- zh-CN: 最少保留3个开关 -->
+</string>
+<string name="vivo_super_connect_group_tile_detail_tip">
+  Hold and drag to the upper area to replace
+</string>
+```
+
+**两个关键事实**：
+
+1. **连接组候选 spec 共 8 个**：
+   `wifi` / `cellular` / `bluetooth` / `offline` / `nfc` / `hotspot` /
+   `vivo_share` / `data_switch`
+   （而 `getConnectGroupTileValue(sps=true)` 的硬编码默认值只是
+   `"wifi,cellular,offline"` 三项——两处来源不同，取并集才完整。）
+
+2. **最少保留 3 个开关** —— 这是编辑态的约束，说明连接组至少要 3 个磁贴。
+
+### 为什么最多显示 3 个子磁贴
+
+`VivoSuperQSConnectGroupTileViewImpl.addChildTileView(TileRecord, int index)` L440：
+
+```java
+if (index == 0) topTileRecord = record;              // L453-457
+FrameLayout container = getTileContainerByIndex(index);   // 0→top, 1→bl, 2→br
+if (container != null) {
+    for (View child : container.children) container.removeView(child);  // 先清空
+    container.addView(record.tileView, -2, -2);      // 再放入 1 个
+}
+```
+
+`getTileContainerByIndex(int)` L992 只认 **0/1/2**，其它返回 null。
+
+→ 每个容器**只装 1 个** tileView，共 3 个容器 → **连接组最多同时显示 3 个子磁贴**。
+
+> 注：iQOO 15 截图上看到 4 个圆形，可能是其中一个磁贴自身是 2 列宽
+> （如 `data_switch`），或视觉上把相邻磁贴归并了。这个不影响展开实现，
+> 因为代码是遍历 `childItems` 全部内容，不假设数量。
+
+### CONNECT_SPECS 白名单已更新
+
+收起时需要识别"哪些 spec 属于连接组"，白名单取三者并集：
+
+```java
+"wifi", "cellular", "bluetooth", "offline",
+"nfc", "hotspot", "vivo_share", "data_switch",   // 资源里的 8 项
+"airplane", "location"                            // 常见补充
+```
