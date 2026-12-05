@@ -152,6 +152,8 @@ final class CcGroupExpand {
     private static java.lang.reflect.Constructor<?> sMCtorItem5; // TileLayoutItem(spec,size,slot,record,child)
     private static java.lang.reflect.Constructor<?> sMCtorSlot;  // TileSlot(row,col)
     private static Object sSize2x1;                              // TileSizeEnum.SIZE_2x1
+    private static Object sSize2x2;                              // TileSizeEnum.SIZE_2x2
+    private static Object sSizeGroupItem;                        // TileSizeEnum.SIZE_1x1_CONNECT_GROUP_ITEM
     private static Class<?> sPersistCfgCls;                      // qs.data.model.TileLayoutConfig
     private static java.lang.reflect.Method sMPersistSave;       // saveTileLayoutConfig(persistCfg, cont)
 
@@ -233,6 +235,8 @@ final class CcGroupExpand {
             } catch (Throwable t) {
                 sSize2x1 = null;
             }
+            sSize2x2 = enumConst(sSizeEnumCls, "SIZE_2x2");
+            sSizeGroupItem = enumConst(sSizeEnumCls, "SIZE_1x1_CONNECT_GROUP_ITEM");
             // 持久化层：qs.data.model.TileLayoutConfig + saveTileLayoutConfig
             try {
                 sPersistCfgCls = Class.forName(
@@ -463,6 +467,79 @@ final class CcGroupExpand {
         }
     }
 
+    /**
+     * 原子收起：从 items 里摘掉指定的连接类 spec，在 at 位置插入一个
+     * 带 childItems 的 connect_group，重排后 setValue + 落盘。
+     *
+     * 与 expandAtomic 对称，同样避免 Dispatchers.IO 上的多次异步调用。
+     *
+     * 组合 item 的尺寸：vivo 的连接组在配置层用 SIZE_2x2（渲染时内部再排布
+     * 子磁贴）。子项用 SIZE_1x1_CONNECT_GROUP_ITEM（46dp 那个）。
+     */
+    private static boolean collapseAtomic(Object repo, int at,
+                                          java.util.List<String> childSpecs,
+                                          CcBigCardCorner.LogSink sink) {
+        try {
+            if (sMRelayout == null || sFItems == null || sCfgCls == null
+                    || sFUnderscoreFlow == null || sMSetValue == null
+                    || sMCtorItem5 == null || sMCtorSlot == null
+                    || sSize2x2 == null || sSizeGroupItem == null) {
+                return false;
+            }
+            java.util.List<?> items = currentItems(repo);
+            if (items == null || items.isEmpty()) return false;
+
+            // 1) 造子项列表
+            java.util.ArrayList<Object> kids = new java.util.ArrayList<>();
+            for (String sp : childSpecs) {
+                Object slot = sMCtorSlot.newInstance(
+                        new Object[]{Integer.valueOf(0), Integer.valueOf(0)});
+                kids.add(sMCtorItem5.newInstance(new Object[]{
+                        sp, sSizeGroupItem, slot, null, null}));
+            }
+
+            // 2) 造组合 item（带 childItems）
+            Object groupSlot = sMCtorSlot.newInstance(
+                    new Object[]{Integer.valueOf(0), Integer.valueOf(0)});
+            Object groupItem = sMCtorItem5.newInstance(new Object[]{
+                    SPEC_GROUP, sSize2x2, groupSlot, null, kids});
+
+            // 3) 重组：跳过所有连接类 spec 与已有 connect_group，在 at 处插入组合
+            java.util.ArrayList<Object> list = new java.util.ArrayList<>();
+            boolean inserted = false;
+            for (int i = 0; i < items.size(); i++) {
+                Object it = items.get(i);
+                String sp = str(sMGetSpec, it);
+                if (SPEC_GROUP.equals(sp)) continue;
+                if (sp != null && CONNECT_SPECS.contains(sp)) continue;
+                if (!inserted && i >= at) {
+                    list.add(groupItem);
+                    inserted = true;
+                }
+                list.add(it);
+            }
+            if (!inserted) list.add(0, groupItem);
+
+            Object relaid = sMRelayout.invoke(null, repo, list);
+            if (!(relaid instanceof java.util.ArrayList)) relaid = list;
+            Object cfg = sCfgCls.getConstructor(java.util.List.class).newInstance(relaid);
+
+            Object flow = sFUnderscoreFlow.get(repo);
+            if (flow == null) return false;
+            sMSetValue.invoke(flow, cfg);
+            boolean persisted = persistConfig(repo, cfg);
+
+            sink.log(Log.INFO, TAG, "atomic collapse: " + items.size()
+                    + " -> " + ((java.util.List<?>) relaid).size() + " items"
+                    + " (group kids=" + childSpecs.size() + ")"
+                    + ", persisted=" + persisted);
+            return true;
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "collapseAtomic fail: " + t);
+            return false;
+        }
+    }
+
     /** 当前是否处于"组合态"（items 里存在 connect_group）。 */
     static boolean isGrouped() {
         try {
@@ -519,9 +596,18 @@ final class CcGroupExpand {
             sink.log(Log.INFO, TAG, "collapse: specs=" + present + " at=" + at);
 
             backup(repo);
+
+            // ★ 原子收起（与 expandAtomic 同理，避免 Dispatchers.IO 顺序不确定）
+            if (collapseAtomic(repo, at, present, sink)) {
+                sink.log(Log.INFO, TAG, "collapse done (atomic)");
+                return true;
+            }
+
+            // 回退：旧的异步路径
+            sink.log(Log.WARN, TAG, "atomic collapse unavailable, falling back");
             removeSpecs(repo, present);
             addSpec(repo, at, SPEC_GROUP);
-            sink.log(Log.INFO, TAG, "collapse done");
+            sink.log(Log.INFO, TAG, "collapse done (fallback)");
             return true;
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "collapse fail: " + t);
@@ -843,6 +929,17 @@ final class CcGroupExpand {
             }
         }
         return null;
+    }
+
+    /** 取枚举常量（静态字段），失败返回 null。 */
+    private static Object enumConst(Class<?> cls, String name) {
+        try {
+            java.lang.reflect.Field f = cls.getDeclaredField(name);
+            f.setAccessible(true);
+            return f.get(null);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private static java.lang.reflect.Method findMethod(Class<?> cls, String name) {
