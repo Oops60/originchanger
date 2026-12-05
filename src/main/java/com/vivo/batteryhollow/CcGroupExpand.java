@@ -129,6 +129,19 @@ final class CcGroupExpand {
      */
     private static final boolean VISIBLE_BUTTON = false;
 
+    /**
+     * 点击后做什么 —— A / B 两种方案的岔路口。
+     *
+     *   false = 方案A：用 OriginOS 官方 API 真正重排磁贴。
+     *           磁贴变成独立 2x1 卡片，写进 sysui_qs_tiles_layout，重启后保持。
+     *           改的是系统配置（有备份）。
+     *
+     *   true  = 方案B：完全不改配置，弹一层浮层把磁贴铺开展示
+     *           （CcGroupOverlay，照 HyperChanger 的做法）。
+     *           关闭后一切恢复原样。
+     */
+    private static final boolean USE_OVERLAY_MODE = false;
+
     private static final int LOG_LIMIT = 6;
     private static int logCount;
 
@@ -728,8 +741,24 @@ final class CcGroupExpand {
             }
             clickable.setClickable(true);
             clickable.setOnClickListener(new View.OnClickListener() {
-                @Override
                 public void onClick(View v) {
+                    // ── 方案 B：浮层 ───────────────────────────
+                    // 不改任何系统配置，只把组合内的磁贴铺开显示。
+                    if (USE_OVERLAY_MODE) {
+                        if (CcGroupOverlay.isShowing()) {
+                            sink.log(Log.INFO, TAG, "overlay: dismiss");
+                            CcGroupOverlay.dismiss(false);
+                        } else {
+                            java.util.List<String> specs = readConnectChildSpecs(sink);
+                            sink.log(Log.INFO, TAG, "overlay: show " + specs);
+                            // anchor 用连接组卡片本身，浮层挂到它的宿主上
+                            android.view.ViewGroup hostAnc = br;
+                            CcGroupOverlay.show(hostAnc, specs, sink);
+                        }
+                        return;
+                    }
+
+                    // ── 方案 A：真正重排磁贴 ───────────────────
                     // 状态感知：组合态 → 展开；已展开 → 收起
                     boolean grouped = isGrouped();
                     sink.log(Log.INFO, TAG, "hotzone clicked, grouped=" + grouped);
