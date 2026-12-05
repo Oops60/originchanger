@@ -754,3 +754,34 @@ if (container != null) {
 "nfc", "hotspot", "vivo_share", "data_switch",   // 资源里的 8 项
 "airplane", "location"                            // 常见补充
 ```
+
+
+---
+
+## 十四、addTileToOuterLayout 硬编码 SIZE_2x1（实现无需管尺寸）
+
+`MergedQSTileLayoutRepository$addTileToOuterLayout$1`（协程体）L476-496：
+
+```java
+new TileLayoutItem(
+    spec,
+    TileSizeEnum.SIZE_2x1,      // ← sget-object v8, ...->SIZE_2x1，硬编码
+    new TileSlot(0, 0)          // 占位，稍后 relayoutItems 重算
+);
+```
+
+**结论：调用 `addTileToOuterLayout(index, spec)` 时不需要也无法指定尺寸 ——
+系统一律用 `SIZE_2x1`。**
+
+结合 `relayoutItems` 的 4 列网格规则，展开后的实际布局必然是：
+
+```
+[wifi (2列)] [cellular (2列)]        ← 第 0 行
+[bluetooth (2列)] [offline (2列)]    ← 第 1 行
+...
+```
+
+**一行两个卡片**，与 HyperChanger 宣传图的展开效果一致，无需额外调尺寸。
+
+> 代码里因此不需要 `EXPAND_SIZE` 参与逻辑；原常量已改成注释性说明
+> `EXPAND_SIZE_NOTE`，避免误导后续维护者以为可以调。

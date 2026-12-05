@@ -97,8 +97,20 @@ final class CcGroupExpand {
                     // 常见补充
                     "airplane", "location"));
 
-    /** 子磁贴展开后用的尺寸：2x1 = 一行两个，最接近 HC 宣传图 */
-    private static final String EXPAND_SIZE = "SIZE_2x1";
+    /**
+     * 展开后子磁贴的尺寸。
+     *
+     * 注意：不需要由我们指定。`addTileToOuterLayout` 内部（协程体 L480-496）
+     * 硬编码使用 `TileSizeEnum.SIZE_2x1` 构造 TileLayoutItem：
+     *
+     *     sget-object v8, TileSizeEnum->SIZE_2x1
+     *     new TileSlot(0, 0)
+     *     new TileLayoutItem(spec, SIZE_2x1, slot)
+     *
+     * 所以展开后每个子磁贴必然是 2x1（4 列网格下一行两个），
+     * 正好匹配 HC 宣传图的效果。此常量仅作记录，不参与逻辑。
+     */
+    private static final String EXPAND_SIZE_NOTE = "SIZE_2x1 (fixed inside addTileToOuterLayout)";
 
     /** ★ 总开关：true 才真的改配置。首次上机请先保持 false 看诊断数据 */
     private static final boolean ALLOW_MUTATION = false;
@@ -196,7 +208,9 @@ final class CcGroupExpand {
 
     /**
      * 展开：移除 connect_group，把它的子 spec 逐个加入外层布局。
-     * 子 spec 用 EXPAND_SIZE（默认 2x1）。
+     *
+     * 子磁贴的尺寸不用我们指定 —— `addTileToOuterLayout` 内部硬编码
+     * `SIZE_2x1`（协程体 L480-496），4 列网格下一行两个，正是想要的效果。
      */
     static boolean expand(CcBigCardCorner.LogSink sink) {
         if (!ALLOW_MUTATION) {
