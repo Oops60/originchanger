@@ -94,6 +94,9 @@ final class CcGroupExpand {
      */
     private static final int GRID_COLS = 4;
 
+    /** 连接组成员存设置时的键名（资源 vivo_super_qs_connect_group_tiles 同名）。 */
+    private static final String PREF_CONNECT_TILES = "vivo_super_qs_connect_group_tiles";
+
     /**
      * 连接类磁贴白名单（用于收起时识别哪些 spec 属于连接组）。
      *
@@ -149,20 +152,17 @@ final class CcGroupExpand {
     // ── 反射上下文（install 时一次性准备好） ────────────────────
     private static Class<?> sItemCls, sSlotCls, sSizeEnumCls, sCfgCls;
     private static Class<?> sRepoCls;   // MergedQSTileLayoutRepository 本身
-    private static java.lang.reflect.Field sFItems, sFChild, sFRow, sFCol;
-    private static java.lang.reflect.Method sMRemove, sMAdd, sMGetSpec, sMGetSize, sMGetSlot,
-            sMGetChild, sMGetValue;
-    private static java.lang.reflect.Method sMGetTileRecord;   // mvvm TileLayoutItem.getTileRecord
+    private static java.lang.reflect.Field sFItems, sFSpec, sFSize, sFSlot, sFRow, sFCol;
+    private static java.lang.reflect.Method sMRemove, sMAdd, sMGetValue;
 
     // ── 原子展开路径所需 ───────────────────────────────────────
     private static java.lang.reflect.Method sMRelayout;          // access$relayoutItems(static)
     private static java.lang.reflect.Field sFUnderscoreFlow;     // _tileLayoutConfigFlow
     private static java.lang.reflect.Method sMSetValue;          // MutableStateFlow.setValue
-    private static java.lang.reflect.Constructor<?> sMCtorItem5; // TileLayoutItem(spec,size,slot,record,child)
+    private static java.lang.reflect.Constructor<?> sMCtorItem3; // TileLayoutItem(spec,size,slot)
     private static java.lang.reflect.Constructor<?> sMCtorSlot;  // TileSlot(row,col)
     private static Object sSize2x1;                              // TileSizeEnum.SIZE_2x1
-    private static Object sSize2x2;                              // TileSizeEnum.SIZE_2x2
-    private static Object sSizeGroupItem;                        // TileSizeEnum.SIZE_1x1_CONNECT_GROUP_ITEM
+
     private static Class<?> sPersistCfgCls;                      // qs.data.model.TileLayoutConfig
     private static java.lang.reflect.Method sMPersistSave;       // saveTileLayoutConfig(persistCfg, cont)
 
@@ -182,15 +182,15 @@ final class CcGroupExpand {
             final java.lang.reflect.Field fGson = field(repoCls, "gson");
             final java.lang.reflect.Field fFlow = field(repoCls, "tileLayoutConfigFlow");
             sMGetValue = findMethod(fFlow == null ? null : fFlow.getType(), "getValue");
+            // data.model.TileLayoutItem 是极简 Kotlin data class：
+            //   只有 <init>(spec,size,slot)、copy$default 和 equals/hashCode/toString，
+            //   **没有任何 getter**，字段是 public final，直接读。
             sFItems = field(sCfgCls, "items");
-            sFChild = field(sItemCls, "childItems");
+            sFSpec = field(sItemCls, "spec");
+            sFSize = field(sItemCls, "size");
+            sFSlot = field(sItemCls, "slot");
             sFRow = field(sSlotCls, "row");
             sFCol = field(sSlotCls, "column");
-            sMGetSpec = findMethod(sItemCls, "getSpec");
-            sMGetSize = findMethod(sItemCls, "getSize");
-            sMGetSlot = findMethod(sItemCls, "getSlot");
-            sMGetChild = findMethod(sItemCls, "getChildItems");
-            sMGetTileRecord = findMethod(sItemCls, "getTileRecord");
 
             // 变更 API
             //   removeSpecsFromOuterLayout(Collection)V
@@ -215,23 +215,13 @@ final class CcGroupExpand {
                     sFUnderscoreFlow == null ? null : sFUnderscoreFlow.getType(),
                     "setValue", Object.class);
             try {
-                // mvvm 版构造：<init>(String spec, TileSizeEnum size, TileSlot slot,
-                //                     TileRecord record, List childItems)
-                // 第 4 参是 TileRecord（另一个类），不硬编码类型，按位置匹配。
-                for (java.lang.reflect.Constructor<?> c : sItemCls.getDeclaredConstructors()) {
-                    Class<?>[] pt = c.getParameterTypes();
-                    if (pt.length == 5
-                            && pt[0] == String.class
-                            && pt[1] == sSizeEnumCls
-                            && pt[2] == sSlotCls
-                            && java.util.List.class.isAssignableFrom(pt[4])) {
-                        c.setAccessible(true);
-                        sMCtorItem5 = c;
-                        break;
-                    }
-                }
+                // data.model 版构造：<init>(String spec, TileSizeEnum size, TileSlot slot)
+                // 只有 3 个参数 —— 布局配置层不存 childItems / tileRecord。
+                sMCtorItem3 = sItemCls.getDeclaredConstructor(
+                        String.class, sSizeEnumCls, sSlotCls);
+                sMCtorItem3.setAccessible(true);
             } catch (Throwable t) {
-                sMCtorItem5 = null;
+                sMCtorItem3 = null;
             }
             try {
                 sMCtorSlot = sSlotCls.getDeclaredConstructor(int.class, int.class);
@@ -239,15 +229,10 @@ final class CcGroupExpand {
             } catch (Throwable t) {
                 sMCtorSlot = null;
             }
-            try {
-                java.lang.reflect.Field f2x1 = sSizeEnumCls.getDeclaredField("SIZE_2x1");
-                f2x1.setAccessible(true);
-                sSize2x1 = f2x1.get(null);
-            } catch (Throwable t) {
-                sSize2x1 = null;
-            }
-            sSize2x2 = enumConst(sSizeEnumCls, "SIZE_2x2");
-            sSizeGroupItem = enumConst(sSizeEnumCls, "SIZE_1x1_CONNECT_GROUP_ITEM");
+            // qs.data.model.TileSizeEnum 只有三个值：SIZE_2x1 / SIZE_4x1 / SIZE_4x2。
+            // getDefaultLayout 里**每个磁贴都用 SIZE_2x1**，真实尺寸由 spec 决定，
+            // 所以展开/收起一律用 SIZE_2x1 即可。
+            sSize2x1 = enumConst(sSizeEnumCls, "SIZE_2x1");
             // 持久化层：qs.data.model.TileLayoutConfig + saveTileLayoutConfig
             try {
                 sPersistCfgCls = Class.forName(
@@ -268,7 +253,7 @@ final class CcGroupExpand {
 
             sink.log(Log.INFO, TAG, "classes ready; mutation=" + ALLOW_MUTATION
                     + " atomic=" + (sMRelayout != null && sMSetValue != null
-                            && sMCtorItem5 != null && sSize2x1 != null)
+                            && sMCtorItem3 != null && sSize2x1 != null)
                     + " persist=" + (sMPersistSave != null));
 
             if (ENABLE_DIAG) {
@@ -329,16 +314,12 @@ final class CcGroupExpand {
             java.util.List<String> childSpecs = new java.util.ArrayList<>();
             for (int i = 0; i < items.size(); i++) {
                 Object it = items.get(i);
-                String spec = str(sMGetSpec, it);
+                String spec = specOf(it);
                 if (SPEC_GROUP.equals(spec)) {
                     idx = i;
-                    Object kids = invoke(sMGetChild, it);
-                    if (kids instanceof java.util.List) {
-                        for (Object k : (java.util.List<?>) kids) {
-                            String ks = str(sMGetSpec, k);
-                            if (ks != null && !ks.isEmpty()) childSpecs.add(ks);
-                        }
-                    }
+                    // data.model 的 TileLayoutItem **不存 childItems**，
+                    // 连接组子项存在系统设置里（见 readConnectChildSpecs）。
+                    childSpecs.addAll(readConnectChildSpecs(sink));
                     break;
                 }
             }
@@ -396,7 +377,7 @@ final class CcGroupExpand {
         try {
             if (sMRelayout == null || sFItems == null || sCfgCls == null
                     || sFUnderscoreFlow == null || sMSetValue == null
-                    || sMCtorItem5 == null || sMCtorSlot == null || sSize2x1 == null) {
+                    || sMCtorItem3 == null || sMCtorSlot == null || sSize2x1 == null) {
                 return false;
             }
             java.util.List<?> items = currentItems(repo);
@@ -410,15 +391,15 @@ final class CcGroupExpand {
                     for (String sp : childSpecs) {
                         Object slot = sMCtorSlot.newInstance(
                                 new Object[]{Integer.valueOf(0), Integer.valueOf(0)});
-                        Object it = sMCtorItem5.newInstance(new Object[]{
-                                sp, sSize2x1, slot, null, null});
+                        Object it = sMCtorItem3.newInstance(new Object[]{
+                                sp, sSize2x1, slot});
                         list.add(it);
                     }
                     inserted = true;
                     continue;
                 }
                 Object it = items.get(i);
-                String sp = str(sMGetSpec, it);
+                String sp = specOf(it);
                 if (SPEC_GROUP.equals(sp)) continue;   // 双保险：跳过组合本身
                 list.add(it);
             }
@@ -427,8 +408,8 @@ final class CcGroupExpand {
                 for (String sp : childSpecs) {
                     Object slot = sMCtorSlot.newInstance(
                             new Object[]{Integer.valueOf(0), Integer.valueOf(0)});
-                    list.add(sMCtorItem5.newInstance(new Object[]{
-                            sp, sSize2x1, slot, null, null}));
+                    list.add(sMCtorItem3.newInstance(new Object[]{
+                            sp, sSize2x1, slot}));
                 }
                 inserted = true;
             }
@@ -495,34 +476,27 @@ final class CcGroupExpand {
         try {
             if (sMRelayout == null || sFItems == null || sCfgCls == null
                     || sFUnderscoreFlow == null || sMSetValue == null
-                    || sMCtorItem5 == null || sMCtorSlot == null
-                    || sSize2x2 == null || sSizeGroupItem == null) {
+                    || sMCtorItem3 == null || sMCtorSlot == null
+                    || sSize2x1 == null) {
                 return false;
             }
             java.util.List<?> items = currentItems(repo);
             if (items == null || items.isEmpty()) return false;
 
-            // 1) 造子项列表
-            java.util.ArrayList<Object> kids = new java.util.ArrayList<>();
-            for (String sp : childSpecs) {
-                Object slot = sMCtorSlot.newInstance(
-                        new Object[]{Integer.valueOf(0), Integer.valueOf(0)});
-                kids.add(sMCtorItem5.newInstance(new Object[]{
-                        sp, sSizeGroupItem, slot, null, null}));
-            }
-
-            // 2) 造组合 item（带 childItems）
+            // 组合 item：3 参构造（spec, size, slot）。
+            // data.model 层不存 childItems —— 连接组的子项由系统从设置里重建，
+            // 所以收起时只要把 "connect_group" 这个 spec 放回去即可。
             Object groupSlot = sMCtorSlot.newInstance(
                     new Object[]{Integer.valueOf(0), Integer.valueOf(0)});
-            Object groupItem = sMCtorItem5.newInstance(new Object[]{
-                    SPEC_GROUP, sSize2x2, groupSlot, null, kids});
+            Object groupItem = sMCtorItem3.newInstance(new Object[]{
+                    SPEC_GROUP, sSize2x1, groupSlot});
 
             // 3) 重组：跳过所有连接类 spec 与已有 connect_group，在 at 处插入组合
             java.util.ArrayList<Object> list = new java.util.ArrayList<>();
             boolean inserted = false;
             for (int i = 0; i < items.size(); i++) {
                 Object it = items.get(i);
-                String sp = str(sMGetSpec, it);
+                String sp = specOf(it);
                 if (SPEC_GROUP.equals(sp)) continue;
                 if (sp != null && CONNECT_SPECS.contains(sp)) continue;
                 if (!inserted && i >= at) {
@@ -562,7 +536,7 @@ final class CcGroupExpand {
             java.util.List<?> items = currentItems(repo);
             if (items == null) return true;
             for (Object it : items) {
-                if (SPEC_GROUP.equals(str(sMGetSpec, it))) return true;
+                if (SPEC_GROUP.equals(specOf(it))) return true;
             }
             return false;
         } catch (Throwable t) {
@@ -589,7 +563,7 @@ final class CcGroupExpand {
             java.util.List<String> present = new java.util.ArrayList<>();
             int first = Integer.MAX_VALUE;
             for (int i = 0; i < items.size(); i++) {
-                String sp = str(sMGetSpec, items.get(i));
+                String sp = specOf(items.get(i));
                 if (sp != null && CONNECT_SPECS.contains(sp)) {
                     present.add(sp);
                     if (i < first) first = i;
@@ -843,23 +817,16 @@ final class CcGroupExpand {
             for (int i = 0; i < list.size(); i++) {
                 Object it = list.get(i);
                 if (it == null) continue;
-                String spec = str(sMGetSpec, it);
-                Object child = invoke(sMGetChild, it);
-                int cn = (child instanceof java.util.List)
-                        ? ((java.util.List<?>) child).size() : -1;
+                String spec = specOf(it);
                 sink.log(Log.INFO, TAG, "#" + i + " " + spec
                         + " size=" + sizeName(it)
-                        + " slot=" + slotOf(it) + " child=" + cn);
+                        + " slot=" + slotOf(it));
 
-                if (SPEC_GROUP.equals(spec) && child instanceof java.util.List) {
-                    java.util.List<?> kids = (java.util.List<?>) child;
-                    for (int k = 0; k < kids.size(); k++) {
-                        Object kid = kids.get(k);
-                        sink.log(Log.INFO, TAG, "    child[" + k + "] "
-                                + str(sMGetSpec, kid)
-                                + " size=" + sizeName(kid)
-                                + " slot=" + slotOf(kid));
-                    }
+                // 连接组的子项不在布局配置里，单独从设置读出来打印
+                if (SPEC_GROUP.equals(spec)) {
+                    java.util.List<String> kids = readConnectChildSpecs(sink);
+                    sink.log(Log.INFO, TAG, "    connect group children("
+                            + kids.size() + ")=" + kids);
                 }
             }
         } catch (Throwable t) {
@@ -868,7 +835,7 @@ final class CcGroupExpand {
     }
 
     private static String sizeName(Object item) {
-        Object v = invoke(sMGetSize, item);
+        Object v = sizeOf(item);
         if (v == null) return "null";
         String s = v.toString();
         int dot = s.lastIndexOf('.');
@@ -876,10 +843,118 @@ final class CcGroupExpand {
     }
 
     private static String slotOf(Object item) {
-        Object slot = invoke(sMGetSlot, item);
+        Object slot = fieldValue(sFSlot, item);
         if (slot == null) return "null";
         return "[" + val(sFRow, slot) + "," + val(sFCol, slot) + "]";
     }
+
+    /** data.model.TileLayoutItem 没有 getter，直接读 public final spec 字段。 */
+    private static String specOf(Object item) {
+        Object v = fieldValue(sFSpec, item);
+        return v == null ? null : v.toString();
+    }
+
+    /** 读 size 字段。 */
+    private static Object sizeOf(Object item) {
+        return fieldValue(sFSize, item);
+    }
+
+    private static Object fieldValue(java.lang.reflect.Field f, Object o) {
+        try {
+            return (f == null || o == null) ? null : f.get(o);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 读连接组当前的子磁贴 spec 列表。
+     *
+     * 为什么要从设置读：`qs.data.model.TileLayoutItem` 只有
+     * (spec, size, slot) 三个字段，**布局配置层不存 childItems**。
+     * 连接组的成员存在系统设置里，键名来自资源
+     * `vivo_super_qs_connect_group_tiles`（`vivo_super_qs_connect_group_tiles`）。
+     *
+     * 依次尝试：Settings.Secure / Settings.System / 常见 SharedPreferences 文件。
+     * 全部失败时返回默认三件套（与
+     * `getConnectGroupTileValue(sps=true)` 的硬编码默认值一致）。
+     */
+    private static java.util.List<String> readConnectChildSpecs(CcBigCardCorner.LogSink sink) {
+        String raw = null;
+        try {
+            android.content.Context ctx = currentContext();
+            if (ctx != null) {
+                String[] names = {PREF_CONNECT_TILES, "vivo_super_qs_connect_group_tiles"};
+                for (String n : names) {
+                    try {
+                        raw = android.provider.Settings.Secure.getString(
+                                ctx.getContentResolver(), n);
+                    } catch (Throwable ignored) {
+                    }
+                    if (raw != null && !raw.isEmpty()) break;
+                    try {
+                        raw = android.provider.Settings.System.getString(
+                                ctx.getContentResolver(), n);
+                    } catch (Throwable ignored) {
+                    }
+                    if (raw != null && !raw.isEmpty()) break;
+                    // SharedPreferences 兜底
+                    String[] files = {"vivo_qs", "super_qs", "qs_prefs", "systemui"};
+                    for (String fn : files) {
+                        try {
+                            android.content.SharedPreferences sp =
+                                    ctx.getSharedPreferences(fn, android.content.Context.MODE_PRIVATE);
+                            String v2 = sp.getString(n, null);
+                            if (v2 != null && !v2.isEmpty()) {
+                                raw = v2;
+                                break;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (raw != null && !raw.isEmpty()) break;
+                }
+            }
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "readConnectChildSpecs: " + t);
+        }
+
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (raw != null && !raw.isEmpty()) {
+            for (String s : raw.split(",")) {
+                String t = s.trim();
+                if (!t.isEmpty()) out.add(t);
+            }
+        }
+        if (out.isEmpty()) {
+            // 默认值与 vivo 一致
+            out.add("wifi");
+            out.add("cellular");
+            out.add("offline");
+            sink.log(Log.INFO, TAG, "connect children: pref empty, using default " + out);
+        } else {
+            sink.log(Log.INFO, TAG, "connect children from settings: " + out);
+        }
+        return out;
+    }
+
+    /** 拿一个可用的 Context（SystemUI 进程里通常是 ActivityThread.currentApplication）。 */
+    private static android.content.Context currentContext() {
+        if (sContext != null) return sContext;
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            java.lang.reflect.Method cur = at.getDeclaredMethod("currentApplication");
+            cur.setAccessible(true);
+            Object app = cur.invoke(null);
+            if (app instanceof android.content.Context) {
+                sContext = (android.content.Context) app;
+            }
+        } catch (Throwable ignored) {
+        }
+        return sContext;
+    }
+
+    private static android.content.Context sContext;
 
     // ══════════════════════════════════════════════════════════
     // 工具
