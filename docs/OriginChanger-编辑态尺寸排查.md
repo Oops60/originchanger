@@ -263,3 +263,92 @@ onEditModeChanged 退出 -> 恢复原值
 
 **当前代码状态**：`CcEditModeSize.ENABLED = false`，不影响任何现有功能。
 普通态已验证正常（滑条 249px、2x2 卡 553px、1x2 胶囊 553px）。
+
+---
+
+## 十一、第三轮：宽度缓存链路的完整定位
+
+### 11.1 磁贴宽度就是这么算出来的
+
+`VivoSuperQSTileViewImpl.onAttachedToWindow()`（smali L2090-2222）：
+
+```java
+width1x1      = SIZE_1x1.getBgWidthPx();     // 0x77071fe4
+height1x1     = SIZE_1x1.getBgHeightPx();    // 0x77071fdf
+width1x2      = SIZE_1x2.getBgWidthPx();     // 0x77071fe8
+height1x2     = SIZE_1x2.getBgHeightPx();    // 0x77071fe5
+iconWidth1x2  = SIZE_1x2.getIconWidthPx();   // 0x77071fe7（未拦截）
+iconMargin1x2 = getFixedDimensionPixelSize(0x77072009);  // 未拦截
+```
+
+**全部走 `getBgWidthPx/getBgHeightPx` → `QsUtils.getFixedDimensionPixelSize`，
+也就是 CcGridTuner 拦截的那条路。**
+
+### 11.2 实际宽度是弹簧插值
+
+合成 lambda `$r8$lambda$eR56udWwDX5lJADyOLGNtnI_EO8`（L64-110）：
+
+```java
+width  = MathUtils.lerp(width1x1,  width1x2,  progress);   // progress 0.0~1.0
+height = MathUtils.lerp(height1x1, height1x2, progress);
+```
+
+`progress = 0` → 1x1 尺寸，`progress = 1` → 1x2 尺寸。
+由 `transToSize1x2(Z)` 驱动，内部是 `VAnimation.springAt` 弹簧动画。
+
+### 11.3 滑条自己不定宽
+
+`VivoQsSeekBar` **没有重写 `onMeasure`**（只有 `onLayout` 和
+`setProgressViewSize`）。所以滑条宽度 = 父级 tile view 分配下来的宽度。
+
+**结论：滑条的 224px 就是它所在 tile view 的宽度。**
+
+### 11.4 矛盾点
+
+| 事实 | 推断 |
+|---|---|
+| `width1x1` 在 `onAttachedToWindow` 里取 `getBgWidthPx()` | 应该拿到我改的 62.3dp=249px |
+| 普通态滑条实测 249px | ✅ 符合 |
+| 编辑态滑条实测 224px = 56dp（原生） | ❌ 不符合 |
+
+**唯一剩余的可能**：编辑态下这些 tile view 的 `onAttachedToWindow`
+要么没被重新调用（沿用旧对象的旧字段），要么调用时拦截未生效。
+
+### 11.5 下一轮真机验证（三条命令即可定性）
+
+**验证 A：编辑态下 tile view 的字段值**
+
+hook `VivoSuperQSTileViewImpl.onAttachedToWindow`，打印：
+
+```
+this.width1x1  this.width1x2  this.height1x1  this.height1x2
+```
+
+- 若编辑态打印的值仍是 249/553 → 说明这些字段没问题，问题在 measure 阶段
+- 若打印 224/528 → 说明 `onAttachedToWindow` 被跳过或在别处被覆盖
+
+**验证 B：编辑态下是否调用了 onAttachedToWindow**
+
+在 hook 里打一行标记。若编辑态完全没有该日志 → 确认是「View 复用，未重新 attach」。
+
+**验证 C：如果确认是 View 复用未重新 attach**
+
+修复方式就明确了：在编辑态切换到普通态的时机
+（`VivoSuperQSContainer.onEditModeChanged(ZZ)`）手动对 rvFirst 的
+所有子项调用一次 `requestLayout()`，强制重新走 `onAttachedToWindow`
+以外的尺寸刷新路径。
+
+---
+
+## 十二、第三轮结论
+
+| 项目 | 状态 |
+|---|---|
+| 磁贴宽度公式 | ✅ 完全确定（lerp(width1x1, width1x2, progress)） |
+| width1x1 赋值时机 | ✅ `onAttachedToWindow` |
+| 滑条为何跟随 tile view | ✅ SeekBar 无 onMeasure，填满父级 |
+| 编辑态为何 224px | ⚠️ 缩小到「onAttachedToWindow 未重新执行」这一种可能 |
+| 修复方案 | 待验证 A/B/C 三步后确定 |
+
+**不要盲目再改代码。** 上一轮就是因为没有验证就改 grid config，
+把普通态弄坏了。第三步验证成本很低（一条 hook + 一行日志）。
