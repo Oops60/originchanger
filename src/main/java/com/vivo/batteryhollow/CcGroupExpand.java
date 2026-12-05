@@ -80,6 +80,16 @@ final class CcGroupExpand {
 
     private static final String SPEC_GROUP = "connect_group";
 
+    /**
+     * 连接类磁贴白名单（用于收起时识别哪些 spec 属于连接组）。
+     * 来源：pref vivo_super_qs_connect_group_tiles 的默认值
+     *       "wifi,cellular,offline"，加上 vivo 连接组常包含的项。
+     */
+    private static final java.util.Set<String> CONNECT_SPECS =
+            new java.util.HashSet<>(java.util.Arrays.asList(
+                    "wifi", "cellular", "offline", "airplane", "bluetooth",
+                    "location", "nfc", "hotspot", "vpn"));
+
     /** 子磁贴展开后用的尺寸：2x1 = 一行两个，最接近 HC 宣传图 */
     private static final String EXPAND_SIZE = "SIZE_2x1";
 
@@ -236,6 +246,65 @@ final class CcGroupExpand {
         }
     }
 
+    /** 当前是否处于"组合态"（items 里存在 connect_group）。 */
+    static boolean isGrouped() {
+        try {
+            Object repo = sRepo;
+            if (repo == null) return true;
+            java.util.List<?> items = currentItems(repo);
+            if (items == null) return true;
+            for (Object it : items) {
+                if (SPEC_GROUP.equals(str(sMGetSpec, it))) return true;
+            }
+            return false;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /**
+     * 收起：把当前散开的连接类子磁贴收回成 connect_group。
+     * 子 spec 从已知连接类磁贴白名单里取（不在外层的不动）。
+     */
+    static boolean collapseToGroup(CcBigCardCorner.LogSink sink) {
+        if (!ALLOW_MUTATION) {
+            sink.log(Log.INFO, TAG, "collapse skipped: ALLOW_MUTATION=false");
+            return false;
+        }
+        try {
+            Object repo = sRepo;
+            if (repo == null) return false;
+            java.util.List<?> items = currentItems(repo);
+            if (items == null) return false;
+
+            // 找出当前外层里属于连接类的 spec，并记录最靠前的位置
+            java.util.List<String> present = new java.util.ArrayList<>();
+            int first = Integer.MAX_VALUE;
+            for (int i = 0; i < items.size(); i++) {
+                String sp = str(sMGetSpec, items.get(i));
+                if (sp != null && CONNECT_SPECS.contains(sp)) {
+                    present.add(sp);
+                    if (i < first) first = i;
+                }
+            }
+            if (present.isEmpty()) {
+                sink.log(Log.WARN, TAG, "collapse(): no connect specs on outer layout");
+                return false;
+            }
+            int at = (first == Integer.MAX_VALUE) ? 0 : first;
+            sink.log(Log.INFO, TAG, "collapse: specs=" + present + " at=" + at);
+
+            backup(repo);
+            removeSpecs(repo, present);
+            addSpec(repo, at, SPEC_GROUP);
+            sink.log(Log.INFO, TAG, "collapse done");
+            return true;
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "collapse fail: " + t);
+            return false;
+        }
+    }
+
     /** 收起：移除子 spec，把 connect_group 加回去。 */
     static boolean collapse(CcBigCardCorner.LogSink sink, java.util.List<String> childSpecs) {
         if (!ALLOW_MUTATION) {
@@ -341,9 +410,12 @@ final class CcGroupExpand {
             hot.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    sink.log(Log.INFO, TAG, "hotzone clicked");
-                    if (!expand(sink)) {
-                        sink.log(Log.INFO, TAG, "hotzone: expand unavailable");
+                    // 状态感知：组合态 → 展开；已展开 → 收起
+                    boolean grouped = isGrouped();
+                    sink.log(Log.INFO, TAG, "hotzone clicked, grouped=" + grouped);
+                    boolean ok = grouped ? expand(sink) : collapseToGroup(sink);
+                    if (!ok) {
+                        sink.log(Log.INFO, TAG, "hotzone: toggle unavailable");
                     }
                 }
             });
