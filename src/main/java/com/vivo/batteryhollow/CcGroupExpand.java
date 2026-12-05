@@ -392,8 +392,9 @@ final class CcGroupExpand {
             if (items == null || items.isEmpty()) return false;
 
             java.util.ArrayList<Object> list = new java.util.ArrayList<>();
+            boolean inserted = false;
             for (int i = 0; i < items.size(); i++) {
-                if (i == idx) {
+                if (!inserted && i == idx) {
                     // 在该位置插入所有子项（顺序保持 childSpecs 的顺序）
                     for (String sp : childSpecs) {
                         Object slot = sMCtorSlot.newInstance(
@@ -402,6 +403,7 @@ final class CcGroupExpand {
                                 sp, sSize2x1, slot, null, null});
                         list.add(it);
                     }
+                    inserted = true;
                     continue;
                 }
                 Object it = items.get(i);
@@ -409,6 +411,17 @@ final class CcGroupExpand {
                 if (SPEC_GROUP.equals(sp)) continue;   // 双保险：跳过组合本身
                 list.add(it);
             }
+            // 兜底：idx 越界时（理论上不会）把子项补在末尾，避免静默丢内容
+            if (!inserted && !childSpecs.isEmpty()) {
+                for (String sp : childSpecs) {
+                    Object slot = sMCtorSlot.newInstance(
+                            new Object[]{Integer.valueOf(0), Integer.valueOf(0)});
+                    list.add(sMCtorItem5.newInstance(new Object[]{
+                            sp, sSize2x1, slot, null, null}));
+                }
+                inserted = true;
+            }
+            if (list.isEmpty()) return false;
 
             // vivo 自己的重排逻辑，4 列网格
             Object relaid = sMRelayout.invoke(null, repo, list);
