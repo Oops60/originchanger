@@ -196,7 +196,10 @@ final class CcDetailSliderShape {
             float d = v.getResources().getDisplayMetrics().density;
             int wantW = Math.round(DETAIL_W_DP * d);
             int wantH = Math.round(DETAIL_H_DP * d);
-            if (lp.width == wantW && lp.height == wantH) return;
+            if (lp.width == wantW && lp.height == wantH) {
+                forceRadius(v, wantW, sink);
+                return;
+            }
             int oldW = lp.width;
             int oldH = lp.height;
             lp.width = wantW;
@@ -207,8 +210,51 @@ final class CcDetailSliderShape {
                         + " size " + oldW + "x" + oldH + " -> " + wantW + "x" + wantH
                         + " (" + DETAIL_W_DP + "x" + DETAIL_H_DP + "dp)");
             }
+            forceRadius(v, wantW, sink);
         } catch (Throwable t) {
             Safety.fail("detail-size-apply", t);
+        }
+    }
+
+    /**
+     * 直接写 mRealRadius = 宽度/2。
+     *
+     * 为什么不能只靠 loadRealRadius hook：
+     *   VivoQsSeekBar 的圆角赋值点（smali L4012-4045）是
+     *       mRealRadius = loadRealRadius();
+     *       if (isExpandFilletRadius) mRealRadius *= 2.0f;
+     *   亮度面板与音量面板的 isExpandFilletRadius 不同，
+     *   导致同样返回 width/2 时最终圆角仍然不一致（亮度是完整胶囊，
+     *   音量偏方）。
+     *
+     * mRealRadius 才是真正控制渲染的字段（getRadius() 直接返回它），
+     * 在尺寸确定后直接覆盖，两个面板就得到完全一致的结果。
+     */
+    private static void forceRadius(final android.view.View v, final int widthPx,
+                                    final CcBigCardCorner.LogSink sink) {
+        try {
+            int capsule = widthPx / 2;
+            java.lang.reflect.Field f = null;
+            for (Class<?> c = v.getClass(); c != null; c = c.getSuperclass()) {
+                try {
+                    f = c.getDeclaredField("mRealRadius");
+                    break;
+                } catch (NoSuchFieldException ignored) {
+                }
+            }
+            if (f == null) return;
+            f.setAccessible(true);
+            Object cur = f.get(v);
+            int old = (cur instanceof Integer) ? (Integer) cur : -1;
+            if (old == capsule) return;
+            f.setInt(v, capsule);
+            if (radiusLog++ < LOG_LIMIT) {
+                sink.log(Log.INFO, TAG, v.getClass().getSimpleName()
+                        + " mRealRadius " + old + " -> " + capsule);
+            }
+            v.invalidate();
+        } catch (Throwable t) {
+            Safety.fail("detail-force-radius", t);
         }
     }
 }
