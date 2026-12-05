@@ -382,3 +382,116 @@ repo.addTileToOuterLayout(idx, "connect_group");
    → 看清真实 items 结构（connect_group 的 size / slot / childItems）
 2. 备份原始 JSON 到 /sdcard
 3. 再写展开/收起实现
+
+
+---
+
+## 八、relayoutItems 算法破解（网格规则确定）
+
+> 2026-12-06 凌晨。最后一处未知已解，展开后如何排布不再是问题。
+
+### 网格 = 4 列
+
+`MergedQSTileLayoutRepository.relayoutItems(repo, ArrayList)` L347-483 反编译：
+
+```java
+static ArrayList relayoutItems(repo, ArrayList items) {
+    ArrayList result = new ArrayList();
+    int n   = items.size();
+    int idx = 0;
+    int col = 0;                       // v2
+    int row = 0;                       // v3
+    for (; idx < n; idx++) {
+        TileLayoutItem item = items.get(idx);
+        TileSizeEnum sz = item.size;
+
+        int span = (sz == SIZE_4x1 || sz == SIZE_4x2) ? 4 : 2;   // L410-420
+
+        if (col + span > 4) { row++; col = 0; }                  // L432 换行
+
+        TileSlot slot = new TileSlot(row, col);                  // L444-448
+        item = item.copy$default(item, slot);                    // L453
+        result.add(item);
+
+        col += span;
+        if (col >= 4) { row++; col = 0; }                        // L469-480
+    }
+    return result;
+}
+```
+
+**规则汇总**：
+
+| 项目 | 值 |
+|---|---|
+| 网格列数 | **4** |
+| `SIZE_4x1` / `SIZE_4x2` 占列 | 4（整行） |
+| 其余（`SIZE_2x1` / `SIZE_2x2` 等）占列 | **2** |
+| 换行条件 | `col + span > 4` |
+| `TileSlot` 构造 | `TileSlot(int row, int column)`（row 在前） |
+
+### 意义
+
+- **不需要自己算 row/column**：`addTileToOuterLayout` 内部就会调
+  `relayoutItems`，传入占位 slot 也会被重算。
+- 若要一次性展开多个子磁贴，可以自己构造 list → 调静态 `relayoutItems` → 保存，
+  避免逐个 `addTileToOuterLayout` 触发多次保存。
+- 子磁贴用什么 size 决定展开后的观感：
+  - 全部 `SIZE_2x1` → 每行 2 个（像 HC 宣传图那样一行两个卡片）
+  - 全部 `SIZE_4x1` → 每个占满一行（更像设置列表）
+
+> HC 宣传图里展开后是小方块卡片（费行 2 个），所以 **`SIZE_2x1` 最接近原效果**。
+
+
+---
+
+## 九、连接组控件的布局 XML（交互入口）
+
+### 资源定位
+
+`VivoSuperQSConnectGroupTileViewImpl.initView()` L1362-1370：
+
+```java
+const v2, 0x770e02af
+inflate(0x770e02af, this, true)
+```
+
+`0x770e02af` = **`layout/vivo_super_qs_tile_connect_layout`**
+
+另：L1477 读 `string 0x771309f0` = **`vivo_qs_edit`**（"编辑"），
+配合 `TextView background=0x77086240` 生成 `editView`。
+
+### 完整布局结构
+
+```xml
+com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectRelativeLayout
+    id=root_view  match_parent × match_parent  clickable=true
+
+├── RelativeLayout id=top_group_content     match_parent × wrap_content
+│       marginTop/Start/End = vivo_super_qs_wifi_tile_margin
+│   ├── FrameLayout id=top_container        wrap_content（centerHorizontal + alignParentStart）
+│   └── VivoQSLabelTextView id=top_label    match_parent × wrap_content
+│           alignTop/Bottom = top_container，toEndOf=top_container
+│
+├── View id=divider                          1.3dp 高，centerInParent
+│
+└── FrameLayout id=bottom_layout             match_parent × match_parent，alignParentBottom
+        paddingBottom/Horizontal = vivo_super_qs_wifi_tile_margin
+    ├── FrameLayout id=bl_container          gravity=start|bottom   ← 左下
+    └── FrameLayout id=br_container          gravity=end|bottom     ← 右下 ★
+```
+
+### 对「展开按钮」的意义
+
+- 用户说的"右下角的小 2x2 按钮（实际占一个磁贴位）"对应 **`br_container`**。
+- 但 `br_container` 平时**装的是真实子磁贴**（如飞行模式）。
+- 所以要做 HC 那种「第 4 格是展开按钮」的效果，需要二选一：
+  - **A**：让连接组只显示 3 个子磁贴，`br_container` 换成自绘展开按钮
+    → 视觉最像 HC，但牺牲一个磁贴位
+  - **B**：保持 4 个子磁贴原样，在 `br_container` 上**叠加**一个透明/半透明
+    的展开热区（或长按触发）→ 不改变现有观感，风险最低
+  - **C**：保留 4 个磁贴，把展开入口放到别处（如 `top_label` 区域）
+
+> 需上机确认：`top_container` 是 `wrap_content`，实际渲染时是否横排了 2 个磁贴
+> （这样 2+1+1=4 个圆才凑得齐 iQOO 15 截图里看到的 4 个圆）。
+> 诊断探针会打印 `childItems` 数量与各自 slot，届时可直接确认。
