@@ -8,63 +8,90 @@ import io.github.libxposed.api.XposedInterface;
  * 让二级菜单（长按滑条弹出的详情面板）的滑条与一级菜单「同款」，只是更大。
  *
  * ══════════════════════════════════════════════════════════════
- * 真机实测数据（2026-12-05）
+ * 涉及的两个二级面板
  * ══════════════════════════════════════════════════════════════
+ *   亮度面板  com.vivo.systemuiplugin.systemui.qs.ui.VivoQsBrightnessDetailSeekBar
+ *   音量面板  com.vivo.systemuiplugin.systemui.qs.volume.seekbar.VivoQsVolumeDetailSeekBar
  *
- *   一级 VivoQsBrightnessSeekBar / VivoQsVolumeSeekBar
- *        249x560 px = 62.3 x 140.0 dp   圆角 124px = 31.0 dp
- *        -> 圆角/宽 = 0.498 ≈ 0.5，即**完整胶囊**
- *
- *   二级 VivoQsBrightnessDetailSeekBar（修改前）
- *        440x1200 px = 110 x 300 dp     圆角 188px = 47.0 dp
- *        -> 圆角/宽 = 0.427，**不是完整胶囊**，所以观感与一级不一致
- *
- * 两者圆角来自不同分支：
- *   一级 VivoQsSeekBar.loadRealRadius()
- *        -> VivoColorAndCornerPicker.getTileClipRadiusValue()
- *        -> QsUtils.getFixedDimensionPixelSize(vivo_qs_radius_m_*, 6/18/25/31dp)
- *   二级 VivoQsBrightnessDetailSeekBar.loadRealRadius()   [mVertical == true]
- *        -> VivoColorAndCornerPicker.getFilletLevel()
- *        -> mDetailRadiusValue[vivo_qs_radius_l_*, 8/24/34/47dp]
- *        -> QsUtils.getFixedDimension(...)
- *
- * 注意：布局写的是 app:vertical="false"，但运行时 mVertical=true（实测），
- * 所以二级滑条走 l 表而不是 super 的同款逻辑。
+ * 两者都 extends VivoQsSeekBar，并且都重写了 loadRealRadius()。
  *
  * ══════════════════════════════════════════════════════════════
- * 方案
+ * 真机实测（2026-12-05）
  * ══════════════════════════════════════════════════════════════
- * hook VivoQsBrightnessDetailSeekBar.loadRealRadius()，返回「宽度的一半」。
- * 这样二级滑条就是标准胶囊，与一级造型完全一致，只是整体尺寸更大。
+ *   一级  VivoQsBrightnessSeekBar / VivoQsVolumeSeekBar
+ *         249x560 px = 62.3 x 140.0 dp  圆角 124px = 31.0dp
+ *         -> 圆角/宽 = 0.498 ≈ 0.5，即完整胶囊
  *
- * 只影响详情面板滑条，不碰一级菜单。
+ *   二级  VivoQsBrightnessDetailSeekBar
+ *         440x1200 px = 110 x 300 dp    圆角 188px = 47.0dp
+ *         -> 圆角/宽 = 0.427，不是完整胶囊
  *
- * 修复后实测：圆角 220px = 55.0dp = 440/2，二级滑条成为标准胶囊。
+ * ══════════════════════════════════════════════════════════════
+ * 两处修改
+ * ══════════════════════════════════════════════════════════════
+ * 1. 圆角：hook 两个类的 loadRealRadius()，返回「宽度/2」，
+ *    使二级滑条成为标准胶囊，与一级造型一致。
+ *
+ * 2. 尺寸：hook 父类 VivoQsSeekBar.onAttachedToWindow()，在回调里
+ *    **精确判断 self.getClass() 是否为上述两个类之一**，只对它们设置
+ *    LayoutParams。
+ *
+ * ★ 安全约束（已踩过的坑）：
+ *   onAttachedToWindow 定义在父类 VivoQsSeekBar 上，
+ *   VivoQsBrightnessSeekBar / VivoQsVolumeSeekBar（一级菜单两个滑条）
+ *   同样继承它。若不做精确类名判断，会把一级菜单滑条一起改坏。
+ *   之前就因此把一级菜单撑爆，所以这里必须用 equals 精确匹配。
+ *
+ * ★ 比例：一级 62.3 x 140 dp，宽高比 0.445。
+ *   二级取 93.4 x 210 dp（约一级的 1.5 倍），比例同为 0.445，
+ *   圆角 = 宽/2，即与一级完全同款、只是整体放大 1.5 倍。
  */
 final class CcDetailSliderShape {
 
     private static final String TAG = "CcDetailShape";
 
-    private static final String CLS_DETAIL_SB =
+    /** 亮度二级面板滑条 */
+    private static final String CLS_BRIGHT_DETAIL =
             "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsBrightnessDetailSeekBar";
+
+    /** 音量二级面板滑条 */
+    private static final String CLS_VOLUME_DETAIL =
+            "com.vivo.systemuiplugin.systemui.qs.volume.seekbar.VivoQsVolumeDetailSeekBar";
+
+    /** 父类：onAttachedToWindow 在此定义 */
+    private static final String CLS_BASE_SB =
+            "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsSeekBar";
 
     private static final boolean ENABLED = true;
 
-    /** 二级滑条宽度：保持一级宽高比 62.3/140，高度 300dp -> 133.5dp */
-    private static final boolean ENABLE_WIDTH = true;
-    private static final float DETAIL_W_DP = 133.5f;
+    /** 是否改尺寸（圆角始终跟随宽度/2） */
+    private static final boolean ENABLE_SIZE = true;
+    /**
+目标尺寸：高度保持原版 300dp，宽度按一级比例 0.445 -> 133.5dp
+     */
+    private static final float DETAIL_W_DP = 120.0f;
+    private static final float DETAIL_H_DP = 300.0f;   // 原版高度，不变
 
-    private static final int LOG_LIMIT = 8;
-    private static int logCount;
-    private static int wLog;
+    private static final int LOG_LIMIT = 6;
+    private static int radiusLog;
+    private static int sizeLog;
 
     private CcDetailSliderShape() {}
 
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final CcBigCardCorner.LogSink sink) {
         if (!ENABLED || xposed == null || pluginCl == null) return;
+        hookRadius(xposed, pluginCl, CLS_BRIGHT_DETAIL, sink);
+        hookRadius(xposed, pluginCl, CLS_VOLUME_DETAIL, sink);
+        hookSize(xposed, pluginCl, sink);
+    }
+
+    /** 圆角 = 宽度/2，让滑条成为完整胶囊 */
+    private static void hookRadius(final XposedInterface xposed, final ClassLoader cl,
+                                   final String className,
+                                   final CcBigCardCorner.LogSink sink) {
         try {
-            Class<?> cls = Class.forName(CLS_DETAIL_SB, false, pluginCl);
+            Class<?> cls = Class.forName(className, false, cl);
             java.lang.reflect.Method m = null;
             for (java.lang.reflect.Method cand : cls.getDeclaredMethods()) {
                 if ("loadRealRadius".equals(cand.getName()) && cand.getParameterCount() == 0) {
@@ -73,7 +100,7 @@ final class CcDetailSliderShape {
                 }
             }
             if (m == null) {
-                sink.log(Log.WARN, TAG, "loadRealRadius not found");
+                sink.log(Log.WARN, TAG, "loadRealRadius not found in " + className);
                 return;
             }
             m.setAccessible(true);
@@ -90,49 +117,37 @@ final class CcDetailSliderShape {
                         int capsule = w / 2;
                         int orig = (r instanceof Integer) ? (Integer) r : -1;
                         if (orig != capsule) {
-                            if (logCount++ < LOG_LIMIT) {
-                                sink.log(Log.INFO, TAG, "detail radius "
-                                        + orig + " -> " + capsule
+                            if (radiusLog++ < LOG_LIMIT) {
+                                sink.log(Log.INFO, TAG, v.getClass().getSimpleName()
+                                        + " radius " + orig + " -> " + capsule
                                         + " (capsule, w=" + w + ")");
                             }
                             return capsule;
                         }
                     } catch (Throwable t) {
-                        Safety.fail("detail-shape", t);
+                        Safety.fail("detail-radius", t);
                     }
                     return r;
                 }
             });
-            sink.log(Log.INFO, TAG, "installed on VivoQsBrightnessDetailSeekBar.loadRealRadius");
-            hookWidth(xposed, cls, sink);
+            sink.log(Log.INFO, TAG, "radius hook on " + className);
         } catch (Throwable t) {
-            sink.log(Log.WARN, TAG, "skip: " + t);
+            sink.log(Log.WARN, TAG, "radius hook skip " + className + ": " + t);
         }
     }
 
-    /**
-     * 二级滑条宽度：保持一级菜单的宽高比。
-     *
-     *   一级 62.3 / 140 = 0.445
-     *   二级原生 110 / 300 = 0.367   ← 偏窄
-     *   目标 300 * 0.445 = 133.5dp
-     *
-     * 宽度来自布局里的 @dimen（不经 QsUtils），所以在 onAttachedToWindow
-     * 里直接改 LayoutParams。圆角由本类已安装的 loadRealRadius hook 设为
-     * 宽度一半，两者配合就是与一级同款、只是更大的胶囊。
-     */
-    private static void hookWidth(final XposedInterface xposed, Class<?> cls,
-                                  final CcBigCardCorner.LogSink sink) {
+    /** 尺寸：只精确匹配两个二级类，绝不碰一级 */
+    private static void hookSize(final XposedInterface xposed, final ClassLoader cl,
+                                 final CcBigCardCorner.LogSink sink) {
+        if (!ENABLE_SIZE) return;
         try {
+            Class<?> cls = Class.forName(CLS_BASE_SB, false, cl);
             java.lang.reflect.Method m = null;
-            // onAttachedToWindow 定义在父类链上，必须沿继承链找
-            for (Class<?> c = cls; c != null && m == null; c = c.getSuperclass()) {
-                for (java.lang.reflect.Method cand : c.getDeclaredMethods()) {
-                    if ("onAttachedToWindow".equals(cand.getName())
-                            && cand.getParameterCount() == 0) {
-                        m = cand;
-                        break;
-                    }
+            for (java.lang.reflect.Method cand : cls.getDeclaredMethods()) {
+                if ("onAttachedToWindow".equals(cand.getName())
+                        && cand.getParameterCount() == 0) {
+                    m = cand;
+                    break;
                 }
             }
             if (m == null) {
@@ -148,44 +163,52 @@ final class CcDetailSliderShape {
                         Object self = chain.getThisObject();
                         if (!(self instanceof android.view.View)) return r;
                         final android.view.View v = (android.view.View) self;
-                        // 布局阶段还没量好，post 一次再改
+                        // ★ 精确类名判断：一级 VivoQsBrightnessSeekBar /
+                        //   VivoQsVolumeSeekBar 也会命中这个父类方法，必须放行
+                        String cn = v.getClass().getName();
+                        if (!CLS_BRIGHT_DETAIL.equals(cn) && !CLS_VOLUME_DETAIL.equals(cn)) {
+                            return r;
+                        }
                         v.post(new Runnable() {
                             @Override
                             public void run() {
-                                applyWidth(v, sink);
+                                applySize(v, sink);
                             }
                         });
                     } catch (Throwable t) {
-                        Safety.fail("detail-width", t);
+                        Safety.fail("detail-size", t);
                     }
                     return r;
                 }
             });
-            sink.log(Log.INFO, TAG, "width hook installed, target="
-                    + DETAIL_W_DP + "dp");
+            sink.log(Log.INFO, TAG, "size hook installed, target="
+                    + DETAIL_W_DP + "x" + DETAIL_H_DP + "dp");
         } catch (Throwable t) {
-            sink.log(Log.WARN, TAG, "width hook skip: " + t);
+            sink.log(Log.WARN, TAG, "size hook skip: " + t);
         }
     }
 
-    private static void applyWidth(final android.view.View v,
-                                   final CcBigCardCorner.LogSink sink) {
+    private static void applySize(final android.view.View v,
+                                  final CcBigCardCorner.LogSink sink) {
         try {
-            if (!ENABLE_WIDTH) return;
             android.view.ViewGroup.LayoutParams lp = v.getLayoutParams();
             if (lp == null) return;
             float d = v.getResources().getDisplayMetrics().density;
-            int want = Math.round(DETAIL_W_DP * d);
-            if (lp.width == want) return;
-            int old = lp.width;
-            lp.width = want;
+            int wantW = Math.round(DETAIL_W_DP * d);
+            int wantH = Math.round(DETAIL_H_DP * d);
+            if (lp.width == wantW && lp.height == wantH) return;
+            int oldW = lp.width;
+            int oldH = lp.height;
+            lp.width = wantW;
+            lp.height = wantH;
             v.setLayoutParams(lp);
-            if (wLog++ < LOG_LIMIT) {
-                sink.log(Log.INFO, TAG, "detail width " + old + "px -> " + want
-                        + "px (" + DETAIL_W_DP + "dp)");
+            if (sizeLog++ < LOG_LIMIT) {
+                sink.log(Log.INFO, TAG, v.getClass().getSimpleName()
+                        + " size " + oldW + "x" + oldH + " -> " + wantW + "x" + wantH
+                        + " (" + DETAIL_W_DP + "x" + DETAIL_H_DP + "dp)");
             }
         } catch (Throwable t) {
-            Safety.fail("detail-width-apply", t);
+            Safety.fail("detail-size-apply", t);
         }
     }
 }
