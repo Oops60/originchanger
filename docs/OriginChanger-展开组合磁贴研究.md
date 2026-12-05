@@ -1170,3 +1170,49 @@ filterUnsupportedIot(cfg)
 **推断本身没错，但前提错了**：根本不需要跨层。
 正确的做法是先确认 **flow 里实际装的是哪个类**（看初始化和所有 setValue 点），
 而不是从"我读到的那个类"反推。
+
+
+---
+
+## 二十、★ 验证：setValue 真的能驱动 UI 刷新
+
+> 第 11 轮。这是整个"原子化 + setValue"方案能否成立的**前提**，必须验证。
+
+### 订阅链
+
+`MergedQSLayoutInteractor` 构造时（smali L80-137）：
+
+```java
+CoroutineScope(dispatcher + SupervisorJob)                      // L80-88
+tileLayoutConfigFlow                                            // L96
+    .combine(spsStateProvider.getSpsFlow(), transform)           // L117
+    .stateIn(scope, SharingStarted.Eagerly(), defaultLayout)     // L129-137
+```
+
+关键在 **`SharingStarted.Eagerly()`**：这个 flow 从构造起就**常驻订阅**，
+上游（也就是我们 setValue 的那个 `MutableStateFlow`）每次有新值都会往下游推。
+
+### 结论
+
+```
+_tileLayoutConfigFlow.setValue(newCfg)
+        ↓  （StateFlow 天然是热流，值变化即通知）
+tileLayoutConfigFlow.subscribe
+        ↓  （Eagerly，常驻）
+MergedQSLayoutInteractor.layoutFlow
+        ↓
+QS 容器重建磁贴
+```
+
+**`setValue` 方案在视图层成立** —— 不需要额外调用任何 `notifyDataSetChanged`
+或强制刷新接口。
+
+### 这条验证为什么重要
+
+前几轮的工作（原子化、跨层转换、构造器修正）**全部建立在"setValue 就能生效"这个假设上**。
+如果 UI 不响应，前面所有努力都是无效的。现在这个假设有了 smali 层面的证据。
+
+### 副作用说明
+
+因为走的是真实订阅链，`setValue` 之后 UI 会**立即**重建磁贴列表，
+可能伴随一次布局动画。这是预期行为，与用户手动编辑磁贴时的表现一致。
