@@ -299,3 +299,66 @@ view.setScaleY(getByLine(1.0f, p2, t));
 若 hostScaleX=1，scaleX_target = 249/480 = 0.519。
 若 hostScaleX=0.69（液态弹簧收缩中），scaleX_target = 249*0.69/480 = 0.358。
 后者收缩更明显。需实机确认动画开始时 hostScaleX 的真实值。
+
+
+---
+
+## 2026-12-06 凌晨（续）：关键修正 —— 缩放的是 mTo，不是滑条
+
+> 这一节推翻了"dying slider itself shrinks"的假设，解释了为什么之前
+> hook 滑条的所有方法全部零触发。
+
+### 决定性证据：动画回调作用在 mTo
+
+`VivoQsBarDetail` 的动画回调 lambda（`$r8$lambda$SDO9...`）L88-101：
+
+```java
+View to = mTo;                          // VivoQsTransitionLayout.mTo = 二级面板目标容器
+to.setScaleX(getByLine(1.0f, p1, t));    // ← 缩放整个二级面板容器
+to.setScaleY(getByLine(1.0f, p2, t));
+```
+
+**用户看到的"滑条收缩"，实际是整个二级面板容器 mTo 在缩放。**
+这解释了此前 7+ 个探针全部落空：我们一直在 hook `VivoQsSeekBar` /
+`VivoQsDetailSeekBarContainer`，而真正变化的对象是 `mTo`。
+
+### 目标 scaleX 的完整计算（showWithAnim）
+
+```java
+// L2735-2795
+if (isMergedCtrlCenter)                  // = !isShowVivoQSCenter()，本设备为 true
+    v10 = (mHost == null) ? 1.0f : mHost.getScaleX();
+
+// L2887-2920
+scaleX_target = (mFrom.getWidth() * v10) / mBar.getWidth();
+
+// initFakeIcon(scaleX_target, scaleY_target)  // L2961，空方法，可被 hook
+```
+
+### 为什么不能 hook getScaleX
+
+`mHost` 是 `VivoQsBrightnessSeekBar`，继承 `VivoQsSeekBar`，
+而 `VivoQsSeekBar` **没有重写 getScaleX**（继承 View）。
+hook 它 = 全局 hook `View.getScaleX()` —— 事故中明令禁止。
+
+可选安全 hook 点（待上机验证）：
+1. `VivoQsBarDetail.showWithAnim()` —— 入口处临时归一化 mHost.scaleX，
+   proceed 后恢复。精确方法 hook。
+2. `initFakeIcon(FF)` —— 空方法，参数就是 scaleX_target/scaleY_target，
+   可直接 return `chain.proceed(new Object[]{1.0f, scaleY})`。最干净。
+3. hook `View.setScaleX` 但仅当 this==mTo 时修正 —— 全局 View hook，高风险，排除。
+
+### 尚未验证的关键假设
+
+`mHost.getScaleX()` 在动画开始时是否真的 < 1：
+- 液态弹簧作用于 `GridItemContainer`（父容器），未必是 host 本身。
+- 若 host.getScaleX() 恒为 1.0，则整个因果链错误，
+  scaleX_target = 249/480 = 0.519 恒定，收缩与触摸无关。
+
+**必须用一次上机日志确认**：hook showWithAnim 打印
+mHost.getScaleX()、mFrom.getWidth()、mBar.getWidth()、mTo.getWidth()。
+
+诊断探针方案（不依赖 shell root）：
+- 写日志到 logcat 和 /sdcard/originchanger_anim.log
+- 装 APK 后重启手机（LSPosed 开机自动重载模块，无需 root）
+- adb pull 读取日志文件（无需 root）

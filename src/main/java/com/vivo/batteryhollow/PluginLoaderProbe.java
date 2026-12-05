@@ -396,6 +396,12 @@ final class PluginLoaderProbe {
                         use.log(priority, tag, msg);
                     }
                 });
+                CcGroupExpand.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
                 CcGridWidthProbe.install(api, cl, new CcBigCardCorner.LogSink() {
                     @Override
                     public void log(int priority, String tag, String msg) {

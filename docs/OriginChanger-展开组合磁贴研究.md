@@ -1,0 +1,384 @@
+# 展开组合磁贴：OriginOS 侧实现研究
+
+> 目标：复刻 HyperChanger 1.2.3 的「展开组合磁贴」功能到 iQOO 15 OriginChanger。
+> 状态：**数据模型已摸清，实现方案待定**。最后更新 2026-12-06 深夜（纯静态，未上机）。
+
+## 一、HC 原功能（来自官方宣传图）
+
+**收起态**：左上角 2x2 组合控件（玻璃卡片），内含 4 个小圆磁贴排成 2x2，
+右下角那格是「展开」按钮（占一个磁贴位）。
+
+**展开态**：点击后，4 个小磁贴变成 4 个独立的矩形磁贴卡片
+（飞行模式 / WLAN / 移动数据 / 蓝牙…），各占标准磁贴位，带图标+标题+状态。
+
+## 二、OriginOS 侧关键类
+
+### 视图层
+
+```
+VivoSuperQSConnectGroupTileViewImpl          (2x2 组合控件)
+  extends VivoSuperQSGroupTileViewImpl
+    extends VivoBaseQSTileViewImpl
+```
+
+字段（`smali_classes3/.../qs/tileimpl/os7/`）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `topContainer` | FrameLayout | index 0 容器（顶部） |
+| `blContainer` | FrameLayout | index 1 容器（左下） |
+| `brContainer` | FrameLayout | index 2 容器（右下） |
+| `topGroupContent` | ViewGroup | 顶部组内容 |
+| `editView` | TextView | 编辑视图 |
+| `topTileRecord` | TileRecord | 顶部磁贴记录 |
+| `viewModel` | ConnectGroupViewModel | MVVM |
+
+`getTileContainerByIndex(int)` L992：0→topContainer, 1→blContainer, 2→brContainer, 其他→null。
+即**2x2 组合由 3 个容器拼成**（顶部宽 + 左下 + 右下）。
+
+其他方法：`addChildTileView(TileRecord,int)`、`updateChildTiles(List)`、
+`moveChildTileView(II)`、`initChildTiles()`、`onEditModeChanged(Z)`、
+`onConnectGroupEditClick()`（**仅 performLongClick + 埋点，不是展开功能**）。
+
+子磁贴：`VivoSuperQSGroupItemTileViewImpl`，尺寸走
+`QsUtils.getFixedDimensionPixelSize(SIZE_1x1_CONNECT_GROUP_ITEM)` = 46dp。
+
+### 数据层（★ 这是实现展开的钥匙）
+
+```
+com.vivo.systemuiplugin.systemui.qs.data.model.TileLayoutConfig
+    { List<TileLayoutItem> items }
+
+com.vivo.systemuiplugin.systemui.qs.data.model.TileLayoutItem
+    { String spec; TileSizeEnum size; TileSlot slot; }
+    // Kotlin data class，有 copy$default(item, slot)
+
+com.vivo.systemuiplugin.systemui.qs.data.model.TileSlot
+    { int column; int row; }
+
+com.vivo.systemuiplugin.systemui.qs.data.model.TileSizeEnum
+    { SIZE_2x1, SIZE_4x1, SIZE_4x2 }     // 只有 3 个
+```
+
+> 注意有两个同名 `TileSizeEnum`：
+> - `qs.data.model.TileSizeEnum`（3 值）← 布局配置层，`TileLayoutItem.size` 用它
+> - `vivoqscenter.mvvm.model.TileSizeEnum`（9 值）← 渲染尺寸层
+
+### 仓库层 API
+
+```
+com.vivo.systemuiplugin.systemui.vivoqscenter.mvvm.repository.SuperQSTileRepository
+    getTileLayoutConfig()            → TileLayoutConfig
+    loadTileLayoutConfig()           → TileLayoutConfig
+    saveTileLayoutConfig(cfg, bool)  → boolean
+    reloadTileLayoutConfig()
+    createDefaultConfig()            → TileLayoutConfig
+    getTileSizeFromConfig(String)    → TileSizeEnum
+    checkLayoutSupport(cfg, String)  → TileLayoutConfig
+    getConnectGroupTileSpecs(Boolean sps) → ArrayList<String>
+    getConnectGroupTileValue(Boolean sps) → String
+    saveConnectGroupTileSpecs(ArrayList)
+    persistConfig(TileLayoutConfig)  → boolean
+```
+
+```
+QSConnectGroupTileInteractor
+    _tileSpecs: MutableStateFlow        ← 连接组当前子磁贴 spec 列表
+    _candidateTileRecords: MutableStateFlow
+    superTileRepo: SuperQSTileRepository
+    loadTileSpec():                     // L216
+        _tileSpecs.setValue(superTileRepo.getConnectGroupTileSpecs(spsMode))
+```
+
+### 连接组 spec 的存储格式（★ 关键）
+
+`getConnectGroupTileValue(Boolean)` L2345：
+
+```java
+if (spsMode) return "wifi,cellular,offline";          // 默认值
+else 读 SharedPreferences "vivo_super_qs_connect_group_tiles"，默认 ""
+```
+
+`getConnectGroupTileSpecs(Boolean)` L2166：
+
+```java
+return new ArrayList( getConnectGroupTileValue(sps).split(",") );
+```
+
+**即：连接组的子磁贴 = 一个逗号分隔的 spec 字符串。**
+这是"展开"最直接的切入点。
+
+## 三、实现方案候选
+
+### 方案 A：改写 TileLayoutConfig（持久化）
+
+1. `repo.getTileLayoutConfig()` 拿配置
+2. 找到连接组对应的 item（推测是 `SIZE_4x2`，spec 名称待确认）
+3. 把连接组子 spec 拆成独立 `TileLayoutItem(spec, SIZE_2x1, slot)`
+4. `repo.saveTileLayoutConfig(newCfg, true)` → `reloadTileLayoutConfig()`
+
+**优点**：走官方 API，最稳定。
+**待确认**：连接组在 items 里的 spec 名；slot 分配规则；`checkLayoutSupport` 是否允许。
+
+### 方案 B：hook getConnectGroupTileSpecs（内存态）
+
+hook `getConnectGroupTileSpecs` 返回空列表 → 组合变空，
+再想办法把 spec 注入顶层列表。
+**风险**：内存态与持久化配置不一致，重进面板可能崩溃或回弹。
+
+### 方案 C：仿 HC，在组合内加展开按钮 + 展开态标志
+
+在 `brContainer`（右下）放一个自绘按钮，点击后切换模块内静态标志，
+并 hook 布局/渲染让它按展开态显示。
+**风险**：需要拦截 RecyclerView 的 item 数量，改动面大。
+
+## 四、待确认的关键未知（下一步方向）
+
+1. **连接组在 `TileLayoutConfig.items` 里长什么样** — spec 名？size 是 SIZE_4x2 吗？
+2. `createDefaultConfig()` 的默认 items 内容（能直接看到连接组的 item 结构）
+3. `TileSlot` 的分配规则（row/column 怎么算，是否固定网格）
+4. `checkLayoutSupport()` 会不会拒绝新配置
+5. 是否有运行时"临时展开"的能力（不改持久化 config）
+
+## 五、安全约束（事故后定下）
+
+- 纯静态研究阶段不碰设备
+- 上机时：不 hook 全局 `android.view.View` 方法、不 hook 触摸事件
+- 只用精确方法 hook
+- 每次改动必须可回退（git）
+
+
+---
+
+## 六、★ 决定性发现：运行时模型有 childItems
+
+> 2026-12-06 凌晨补充。推翻了第五节"要用 qs.data.model"的推测，
+> 运行时真正用的是 `vivoqscenter.mvvm.model` 这套更丰富的模型。
+
+### 运行时模型（实际生效的）
+
+```java
+// com.vivo.systemuiplugin.systemui.vivoqscenter.mvvm.model.TileLayoutConfig
+TileLayoutConfig { List<TileLayoutItem> items; }
+    List getAllSpecs();               // 所有 spec（父子全含）
+    List getParentSpecs();            // 顶层 spec
+    List getChildSpecs();             // 子项 spec
+    Integer getChildRecyclerViewIndex();
+    boolean hasChildRecyclerView();
+
+// com.vivo.systemuiplugin.systemui.vivoqscenter.mvvm.model.TileLayoutItem
+TileLayoutItem {
+    String spec;
+    TileSizeEnum size;          // 9 值枚举（见下）
+    TileSlot slot;              // { int row; int column; }
+    TileRecord tileRecord;      // transient，运行时磁贴记录
+    List childItems;            // ★ 组合控件的子磁贴就在这里
+}
+    TileLayoutItem copy(String spec, TileSizeEnum size, TileSlot slot,
+                        TileRecord record, List childItems);
+
+// TileSizeEnum（9 值，vivoqscenter.mvvm.model）
+SIZE_1x1
+SIZE_1x1_CONNECT_GROUP_ITEM   ← 连接组内小磁贴
+SIZE_1x1_NO_LABEL
+SIZE_1x1_VOLUME_GROUP_ITEM
+SIZE_1x2
+SIZE_1x4
+SIZE_2x1
+SIZE_2x2
+SIZE_2x4
+```
+
+> 另有 `qs.data.model.TileLayoutItem`（只有 spec/size/slot 三字段，
+> size 用 3 值的 `qs.data.model.TileSizeEnum`）——那是**持久化/解析层**，
+> `createDefaultConfig()` 解析默认字符串时用的是 mvvm 版（7 参构造）。
+
+### 默认布局配置（资源实证）
+
+`smali` 里 `createDefaultConfig()` L977 读 `getString(0x77130b47)`：
+
+```xml
+<!-- res/values/strings.xml -->
+<string name="vivo_super_qs_tiles_flex">
+  connect_group,music,volume_group,light_seek_bar,volume_seek_bar,focus_mode,iot,recycle_group
+</string>
+<string name="vivo_super_qs_tiles_flex_sps">
+  connect_group,night_mode,zen_mode,bluetooth,sps_mode
+</string>
+```
+
+对照 iQOO 15 界面：
+
+| spec | 界面元素 |
+|---|---|
+| `connect_group` | ★ 左上角 2x2 连接组合（WiFi/蓝牙/移动数据/飞行） |
+| `music` | 媒体卡 |
+| `volume_group` | 通知/免打扰那组 |
+| `light_seek_bar` | 亮度条 |
+| `volume_seek_bar` | 音量条 |
+| `focus_mode` | 免打扰组 |
+| `iot` | 连接中心横条 |
+| `recycle_group` | 底部 4x3 小磁贴组 |
+
+### 连接组子 spec 的存储
+
+```java
+// SuperQSTileRepository
+getConnectGroupTileValue(Boolean sps):
+    sps ? "wifi,cellular,offline"
+        : 读 pref "vivo_super_qs_connect_group_tiles"（默认 ""）
+
+getConnectGroupTileSpecs(Boolean sps):
+    return new ArrayList( value.split(",") )
+```
+
+### ★ 展开功能的核心算法
+
+```
+展开前 items:
+  Item(connect_group, SIZE_2x2, slot(0,0),
+       childItems=[Item(wifi), Item(cellular), Item(offline), ...])
+  Item(music, SIZE_2x2, slot(0,2))
+  ...
+
+展开后 items:
+  Item(wifi,     SIZE_2x1, slot(0,0))
+  Item(cellular, SIZE_2x1, slot(0,1))
+  Item(offline,  SIZE_2x1, slot(0,2))
+  Item(music,    SIZE_2x2, slot(1,0))
+  ...
+```
+
+即：**把 `childItems` 提升为兄弟 item，删掉父 item，重排所有 slot。**
+
+落地 API：
+```java
+repo.getTileLayoutConfig()                 // 拿当前配置
+item.getChildItems()                       // 拿组合的子项
+item.copy(spec, size, slot, record, child) // 构造新 item
+new TileLayoutConfig(newItems)             // 组装
+repo.saveTileLayoutConfig(cfg, true)       // 持久化
+repo.reloadTileLayoutConfig()              // 重载刷新
+```
+
+### 剩余待确认
+
+1. `TileSlot` 的 row/column 网格规则（列数=4？行高怎么算？）
+2. `checkLayoutSupport()` 会不会拒绝重排后的配置
+3. `hasChildRecyclerView()` 为 true 时，组合内部用子 RecyclerView 渲染——
+   展开后是否会自动消失（因为父 item 被移除了）
+4. 收起功能（反向操作）的可行性
+
+
+---
+
+## 七、★★ 系统自带完整的展开/收起 API（最终方案依据）
+
+> 2026-12-06 凌晨补充。这是最关键的一节——不需要自己写重排逻辑。
+
+### MergedQSTileLayoutRepository
+
+```
+com.vivo.systemuiplugin.systemui.qs.repository.MergedQSTileLayoutRepository
+```
+
+字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `tileLayoutConfigFlow` | `StateFlow<TileLayoutConfig>` | 当前配置（只读流） |
+| `_tileLayoutConfigFlow` | `MutableStateFlow` | 当前配置（可写流） |
+| `outerLayoutMutex` | `Mutex` | 并发锁 |
+| `gson` | `Gson` | JSON 序列化 |
+| `scope` | `CoroutineScope` | 协程作用域 |
+
+关键方法：
+
+| 方法 | 签名 | 作用 |
+|---|---|---|
+| `addTileToOuterLayout` | `(int index, String spec) void` | **把磁贴加入外层布局** |
+| `removeSpecsFromOuterLayout` | `(Collection specs) void` | **从外层布局移除** |
+| `relayoutItems` | `static (repo, ArrayList) ArrayList` | **重排所有 slot** |
+| `saveTileLayoutConfig` | `(TileLayoutConfig, Continuation) Object` | 保存（suspend） |
+| `getOuterUsedTileSpecs` | `() Set<String>` | 外层已用的 spec |
+| `getDefaultLayout` | `() TileLayoutConfig` | 默认布局 |
+| `parseConfig` | `(String) TileLayoutConfig` | JSON → 配置 |
+| `removeOuterUsedSpecsFromInnerTiles` | `(cfg, Continuation) Object` | 内层剔除外层已有 |
+| `getTileSizeFromConfig` | `() TileSizeEnum` | 尺寸 |
+
+### addTileToOuterLayout 的完整流程（L489-571 + 协程体）
+
+```java
+addTileToOuterLayout(int index, String spec):
+    if (spec.isBlank()) { log.w("spec is blank, skip"); return; }
+    scope.launch {                                  // 协程
+        outerLayoutMutex.lock();
+        List cur = _tileLayoutConfigFlow.getValue();
+        if (cur 已包含 spec) { log.d("already in outer layout, skip"); return; }
+
+        TileSlot slot = new TileSlot(0, 0);                       // 占位
+        TileLayoutItem item = new TileLayoutItem(spec, size, slot);
+
+        ArrayList list = new ArrayList(cur);
+        list.add(index, item);                                    // 按 index 插入
+
+        list = relayoutItems(repo, list);                         // ★ 自动重排 slot
+        save(new TileLayoutConfig(list));                          // 持久化
+    }
+```
+
+**关键洞察**：`new TileSlot(0,0)` 只是占位，真正的 row/column 由
+`relayoutItems()` 统一计算。所以**不需要自己处理网格排布**。
+
+### removeSpecsFromOuterLayout（L3160）
+
+```java
+removeSpecsFromOuterLayout(Collection specs):
+    过滤掉空白 spec → toSet()
+    if (set.isEmpty()) return;
+    ... 从外层列表移除这些 spec，重排，保存 ...
+```
+
+### 持久化格式
+
+`parseConfig` L2147 用 `gson.fromJson(String, TypeToken<TileLayoutConfig>)`，
+即 **SharedPreferences 里存的是 JSON**。
+
+### ★ 展开功能的最终实现
+
+```java
+// 展开：组合 → 独立磁贴
+List<TileLayoutItem> items = repo.tileLayoutConfigFlow.getValue().getItems();
+TileLayoutItem group = 找到 spec=="connect_group" 的 item;
+List<String> childSpecs = group.getChildItems().stream().map(spec);
+
+repo.removeSpecsFromOuterLayout(List.of("connect_group"));   // 移除组合
+int idx = group 原来的位置;
+for (String sp : childSpecs) {
+    repo.addTileToOuterLayout(idx++, sp);                     // 逐个加入
+}
+```
+
+```java
+// 收起：反向
+repo.removeSpecsFromOuterLayout(childSpecs);
+repo.addTileToOuterLayout(idx, "connect_group");
+```
+
+### 实现要点与风险
+
+1. **`addTileToOuterLayout` 内部已含保存**，不需要额外调 `saveTileLayoutConfig`。
+2. 但逐个调用会触发多次保存/重排 —— 可以改为一次性构造 list + `relayoutItems` + 保存。
+3. `MergedQSTileLayoutRepository` 由 `MergedQSTileLayoutRepository_Factory`（DI）创建，
+   拿实例需要 hook 构造函数捕获，或在某个已知调用点取。
+4. **改动会持久化到 SharedPreferences** —— 必须提供"收起"来恢复，
+   且首次测试前应先备份原始配置 JSON。
+5. 交互入口：在 `VivoSuperQSConnectGroupTileViewImpl.brContainer`（右下容器）
+   加自绘按钮，或在现有 `editView` 上扩展。
+
+### 下一步（上机前）
+
+1. 先写**只读诊断**：捕获 repo 实例，dump 当前 `tileLayoutConfigFlow` 的 JSON
+   → 看清真实 items 结构（connect_group 的 size / slot / childItems）
+2. 备份原始 JSON 到 /sdcard
+3. 再写展开/收起实现
