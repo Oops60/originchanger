@@ -172,7 +172,7 @@ final class CcGroupOverlay {
                     .setInterpolator(new DecelerateInterpolator()).start();
 
             // 原面板淡出 + 微缩（HC: alpha→0, scale→0.95, 180ms）
-            fadeOutHost(host, overlay);
+            fadeOutAnchor(anchor);
 
             sink.log(android.util.Log.INFO, TAG,
                     "overlay shown: " + specs.size() + " pills, w=" + totalW);
@@ -209,6 +209,13 @@ final class CcGroupOverlay {
                         .withEndAction(new Runnable() {
                             @Override public void run() { detach(v); }
                         }).start();
+                // 兜底：动画被 cancel 时 withEndAction 不会跑，
+                // 那样浮层会残留在窗口上且再也关不掉。这里补一个延时移除。
+                v.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (v.getParent() != null) detach(v);
+                    }
+                }, FADE_MS + 120L);
             }
         } catch (Throwable ignored) {
         }
@@ -222,47 +229,59 @@ final class CcGroupOverlay {
         }
     }
 
-    /** 原面板淡出到 0 + 缩到 0.95，形成"被浮层替代"的观感。 */
-    private static void fadeOutHost(ViewGroup host, View overlay) {
+    /**
+     * 让**被点击的连接组卡片本身**淡出 + 微缩。
+     *
+     * ⚠ 为什么只处理 anchor 而不是整个面板：
+     * 之前我写的是"宿主里第一个可见子 View"，那个判断太粗糙 ——
+     * 宿主可能是 QS 主容器，第一个子 View 说不定就是整个面板，
+     * 一淡出用户会看到控制中心整块消失。精度换不来收益，风险却很大。
+     *
+     * 只动 anchor 语义明确：用户点哪个卡片，哪个卡片就"让位"给浮层。
+     */
+    private static void fadeOutAnchor(View anchor) {
         try {
-            for (int i = 0; i < host.getChildCount(); i++) {
-                View c = host.getChildAt(i);
-                if (c == overlay || c.getVisibility() != View.VISIBLE) continue;
-                // 只处理真正的内容层（跳过我们自己加的浮层）
-                sHiddenTarget = c;
-                break;
-            }
-            if (sHiddenTarget == null) return;
-            sHiddenTarget.animate().cancel();
-            sHiddenTarget.setPivotX(sHiddenTarget.getWidth() / 2f);
-            sHiddenTarget.setPivotY(sHiddenTarget.getHeight() / 2f);
-            sHiddenTarget.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f)
+            if (anchor == null) return;
+            sHiddenTarget = anchor;
+            anchor.animate().cancel();
+            anchor.setPivotX(anchor.getWidth() / 2f);
+            anchor.setPivotY(anchor.getHeight() / 2f);
+            anchor.animate().alpha(0.15f).scaleX(0.95f).scaleY(0.95f)
                     .setDuration(FADE_MS)
                     .setInterpolator(new DecelerateInterpolator()).start();
         } catch (Throwable ignored) {
         }
     }
 
-    /** 从 anchor 往上找一个足够大的容器来承载全屏浮层。 */
+    /**
+     * 找承载浮层的容器。
+     *
+     * 优先用 getRootView()（项目里 SignalStyler / StatusBarColor 都是这么做的）：
+     * DecorView 一定是全屏的，浮层挂上去不会被父容器的尺寸/裁剪约束。
+     *
+     * 退路：沿 parent 链往上找第一个"至少接近全屏宽"的 ViewGroup。
+     * 再不行就用 anchor 自己（此时浮层会很小，但至少不会崩）。
+     */
     private static ViewGroup resolveHost(View anchor) {
+        try {
+            View root = anchor.getRootView();
+            if (root instanceof ViewGroup) return (ViewGroup) root;
+        } catch (Throwable ignored) {
+        }
+        int screenW = anchor.getResources().getDisplayMetrics().widthPixels;
+        ViewGroup fallback = null;
         View v = anchor;
-        ViewGroup last = null;
-        for (int i = 0; i < 12 && v != null; i++) {
+        for (int i = 0; i < 16 && v != null; i++) {
             if (v instanceof ViewGroup) {
                 ViewGroup g = (ViewGroup) v;
-                last = g;
-                // 找到尺寸接近全屏的容器就停
-                if (g.getWidth() > 0 && g.getHeight() > 0
-                        && g.getWidth() >= g.getResources().getDisplayMetrics().widthPixels * 0.8f) {
-                    return g;
-                }
+                fallback = g;
+                if (g.getWidth() >= screenW * 0.8f) return g;
             }
             Object p = v.getParent();
             v = (p instanceof View) ? (View) p : null;
         }
-        return last;
+        return fallback != null ? fallback : (ViewGroup) anchor;
     }
-
     // ══════════════════════════════════════════════════════════
     // 药丸磁贴绘制
     // ══════════════════════════════════════════════════════════
