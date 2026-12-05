@@ -144,8 +144,36 @@ final class CcGridTuner {
     /** 1x2 宽（dp）= 2 列 = 138.3dp */
     private static final float TILE_1X2_W_DP = spanWidthDp(2);
 
-    /** 1x2 高（dp）：iOS 109px/2556 = 4.26% -> 33.8dp */
-    private static final float TILE_1X2_H_DP = 33.8f;
+    /**
+     * 1x2 高（dp）。原生 56dp -> 62.0dp。
+     *
+     * 【修正】此前写成 33.8dp，基于错误的 iOS 假设（把 109px 当胶囊高）。
+     * 从放大 2 倍图实测 Focus 胶囊：上 1184、下 1384，高 200px = 66.7pt。
+     * 占屏高 200/2556 = 7.82% -> 792 * 0.0782 = 62.0dp。
+     */
+    private static final float TILE_1X2_H_DP = 62.0f;
+
+    // ── 4x1 媒体卡 ─────────────────────────────────────────────────
+    // 媒体卡（Not Playing 那条）在 vivo 是 SIZE_4x1？不——实测它走 SIZE_2x2。
+    // 但 iOS 里媒体卡是横贯全宽的 4x1 条，vivo 是 2x2 方卡，形态不同。
+    // 这里保留 SIZE_4x1 资源支持，供其他 4 列宽部件使用。
+
+    /** SIZE_4x1 宽（原生 284dp） */
+    static final int RES_TILE_4X1_W = 0x77071fee;
+    /** SIZE_4x1 高（原生 56dp） */
+    static final int RES_TILE_4X1_H = 0x77071fed;
+
+    /**
+     * 4x1 宽（dp）= 4 列 + 3 间距 = 290.3dp。
+     * iOS 媒体卡实测 954px = 80.92% 屏宽 -> 360*0.8092 = 291.3dp，差 1dp。
+     */
+    private static final float TILE_4X1_W_DP = spanWidthDp(4);
+
+    /**
+     * 4x1 高（dp）。原生 56dp。iOS 媒体卡实测 174px = 6.81% 屏高
+     * -> 792*0.0681 = 53.9dp。
+     */
+    private static final float TILE_4X1_H_DP = 53.9f;
 
     // ── 连接卡内 4 个小磁贴 ────────────────────────────────────────
     //
@@ -206,7 +234,8 @@ final class CcGridTuner {
      */
     private static final boolean ENABLE_TILE_1X1 = true;
     private static final boolean ENABLE_TILE_2X2 = true;    // 对连接卡有效（路径A），媒体卡无效（路径B）
-    private static final boolean ENABLE_TILE_1X2 = false;
+    private static final boolean ENABLE_TILE_1X2 = true;
+    private static final boolean ENABLE_TILE_4X1 = true;
     private static final boolean ENABLE_TILE_2X1 = true;
     private static final boolean ENABLE_CG_ITEM = true;
 
@@ -364,6 +393,8 @@ final class CcGridTuner {
             case RES_TILE_2X2_H: return "tile_2x2_height";
             case RES_TILE_1X2_W: return "tile_1x2_width";
             case RES_TILE_1X2_H: return "tile_1x2_height";
+            case RES_TILE_4X1_W: return "tile_4x1_width";
+            case RES_TILE_4X1_H: return "tile_4x1_height";
             case RES_CG_ITEM_W: return "connect_item_width";
             case RES_CG_ITEM_H: return "connect_item_height";
             case RES_CG_DESC_ICON_W: return "connect_desc_icon_w";
@@ -417,6 +448,14 @@ final class CcGridTuner {
         if (resId == RES_TILE_1X2_H) {
             if (!ENABLE_TILE_1X2) return origPx;
             return scaleTo(origPx, 56f, TILE_1X2_H_DP);
+        }
+        if (resId == RES_TILE_4X1_W) {
+            if (!ENABLE_TILE_4X1) return origPx;
+            return scaleTo(origPx, 284f, TILE_4X1_W_DP);
+        }
+        if (resId == RES_TILE_4X1_H) {
+            if (!ENABLE_TILE_4X1) return origPx;
+            return scaleTo(origPx, 56f, TILE_4X1_H_DP);
         }
         if (resId == RES_CG_ITEM_W) {
             if (!ENABLE_CG_ITEM) return origPx;
