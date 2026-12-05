@@ -101,6 +101,13 @@ final class CcGroupExpand {
     /** 在 br_container 上加展开热区 */
     private static final boolean ENABLE_HOTZONE = false;
 
+    /**
+     * 入口样式：
+     *   false = 方案B，全透明热区，完全保留现有观感
+     *   true  = 方案A，在右下格盖一个可见的圆形展开按钮（CcExpandButton）
+     */
+    private static final boolean VISIBLE_BUTTON = false;
+
     private static final int LOG_LIMIT = 6;
     private static int logCount;
 
@@ -403,31 +410,70 @@ final class CcGroupExpand {
         try {
             String tagKey = "originchanger.expand.hot";
             if (br.findViewWithTag(tagKey) != null) return;
-            View hot = new View(br.getContext());
-            hot.setTag(tagKey);
-            hot.setBackgroundColor(0x00000000);   // 全透明，不改变观感
-            hot.setClickable(true);
-            hot.setOnClickListener(new View.OnClickListener() {
+
+            final View clickable;
+            if (VISIBLE_BUTTON) {
+                CcExpandButton btn = new CcExpandButton(br.getContext());
+                btn.setTag(tagKey);
+                clickable = btn;
+            } else {
+                View hot = new View(br.getContext());
+                hot.setTag(tagKey);
+                hot.setBackgroundColor(0x00000000);   // 全透明，不改变观感
+                clickable = hot;
+            }
+            clickable.setClickable(true);
+            clickable.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     // 状态感知：组合态 → 展开；已展开 → 收起
                     boolean grouped = isGrouped();
                     sink.log(Log.INFO, TAG, "hotzone clicked, grouped=" + grouped);
                     boolean ok = grouped ? expand(sink) : collapseToGroup(sink);
+                    if (v instanceof CcExpandButton) {
+                        ((CcExpandButton) v).setExpanded(!grouped);
+                    }
                     if (!ok) {
                         sink.log(Log.INFO, TAG, "hotzone: toggle unavailable");
                     }
                 }
             });
-            android.widget.FrameLayout.LayoutParams lp =
-                    new android.widget.FrameLayout.LayoutParams(
-                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                            android.view.ViewGroup.LayoutParams.MATCH_PARENT);
-            br.addView(hot, lp);
-            sink.log(Log.INFO, TAG, "hotzone added to brContainer");
+
+            // 尺寸：可见按钮与子磁贴同尺寸；透明热区撑满 br_container
+            android.widget.FrameLayout.LayoutParams lp;
+            if (VISIBLE_BUTTON) {
+                int side = childItemSizePx(br);
+                lp = new android.widget.FrameLayout.LayoutParams(side, side);
+            } else {
+                lp = new android.widget.FrameLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+            }
+            br.addView(clickable, lp);
+            sink.log(Log.INFO, TAG, "hotzone added, visible=" + VISIBLE_BUTTON);
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "attachHotzone: " + t);
         }
+    }
+
+    /** 取连接组内小磁贴的边长（像素）；失败则用 46dp 兜底。 */
+    private static int childItemSizePx(android.view.View any) {
+        try {
+            ClassLoader cl = any.getContext().getClassLoader();
+            Class<?> qs = Class.forName(
+                    "com.vivo.systemuiplugin.systemui.qs.utils.QsUtils", false, cl);
+            for (java.lang.reflect.Method m : qs.getDeclaredMethods()) {
+                if ("getFixedDimensionPixelSize".equals(m.getName())
+                        && m.getParameterCount() == 1
+                        && m.getParameterTypes()[0] == int.class) {
+                    m.setAccessible(true);
+                    Object v = m.invoke(null, 0x77071fdd);   // SIZE_1x1_CONNECT_GROUP_ITEM
+                    if (v instanceof Integer && (Integer) v > 0) return (Integer) v;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return Math.round(46f * any.getResources().getDisplayMetrics().density);
     }
 
     // ══════════════════════════════════════════════════════════
