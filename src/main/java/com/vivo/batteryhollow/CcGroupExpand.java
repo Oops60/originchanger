@@ -87,13 +87,6 @@ final class CcGroupExpand {
      */
     private static final int GROUP_MIN_CHILDREN = 3;
 
-    /**
-     * 磁贴网格列数。
-     * 来源：MergedQSTileLayoutRepository.relayoutItems 的 smali L410-480 ——
-     * span 与 4 比较、col 到 4 就换行，全部围绕常量 4。
-     */
-    private static final int GRID_COLS = 4;
-
     /** 连接组成员存设置时的键名（资源 vivo_super_qs_connect_group_tiles 同名）。 */
     private static final String PREF_CONNECT_TILES = "vivo_super_qs_connect_group_tiles";
     /** 资源 string vivo_super_qs_connect_group_tiles (0x77130b36) 的值。 */
@@ -120,21 +113,6 @@ final class CcGroupExpand {
                     "nfc", "hotspot", "vivo_share", "data_switch",
                     // 常见补充
                     "airplane", "location"));
-
-    /**
-     * 展开后子磁贴的尺寸。
-     *
-     * 注意：不需要由我们指定。`addTileToOuterLayout` 内部（协程体 L480-496）
-     * 硬编码使用 `TileSizeEnum.SIZE_2x1` 构造 TileLayoutItem：
-     *
-     *     sget-object v8, TileSizeEnum->SIZE_2x1
-     *     new TileSlot(0, 0)
-     *     new TileLayoutItem(spec, SIZE_2x1, slot)
-     *
-     * 所以展开后每个子磁贴必然是 2x1（4 列网格下一行两个），
-     * 正好匹配 HC 宣传图的效果。此常量仅作记录，不参与逻辑。
-     */
-    private static final String EXPAND_SIZE_NOTE = "SIZE_2x1 (fixed inside addTileToOuterLayout)";
 
     /** ★ 总开关：true 才真的改配置。首次上机请先保持 false 看诊断数据 */
     private static final boolean ALLOW_MUTATION = false;
@@ -654,26 +632,6 @@ final class CcGroupExpand {
         }
     }
 
-    /** 收起：移除子 spec，把 connect_group 加回去。 */
-    static boolean collapse(CcBigCardCorner.LogSink sink, java.util.List<String> childSpecs) {
-        if (!ALLOW_MUTATION) {
-            sink.log(Log.INFO, TAG, "collapse() skipped: ALLOW_MUTATION=false");
-            return false;
-        }
-        try {
-            Object repo = sRepo;
-            if (repo == null || childSpecs == null || childSpecs.isEmpty()) return false;
-            backup(repo);
-            removeSpecs(repo, childSpecs);
-            addSpec(repo, 0, SPEC_GROUP);
-            sink.log(Log.INFO, TAG, "collapse done");
-            return true;
-        } catch (Throwable t) {
-            sink.log(Log.WARN, TAG, "collapse fail: " + t);
-            return false;
-        }
-    }
-
     private static java.util.List<?> currentItems(Object repo) throws Throwable {
         if (repo == null || sFPublicFlow == null || sMGetValue == null || sFItems == null) {
             return null;
@@ -803,20 +761,17 @@ final class CcGroupExpand {
     }
 
     /** 取连接组内小磁贴的边长（像素）；失败则用 46dp 兜底。 */
+    /**
+     * 取连接组内小磁贴的边长（像素）。
+     *
+     * 0x77071fdd = dimen vivo_super_qs_tile_size_1x1_connect_group_item_width = 46dp，
+     * 直接读资源即可，不必绕 QsUtils。取不到时按 46dp 换算兜底。
+     */
     private static int childItemSizePx(android.view.View any) {
         try {
-            ClassLoader cl = any.getContext().getClassLoader();
-            Class<?> qs = Class.forName(
-                    "com.vivo.systemuiplugin.systemui.qs.utils.QsUtils", false, cl);
-            for (java.lang.reflect.Method m : qs.getDeclaredMethods()) {
-                if ("getFixedDimensionPixelSize".equals(m.getName())
-                        && m.getParameterCount() == 1
-                        && m.getParameterTypes()[0] == int.class) {
-                    m.setAccessible(true);
-                    Object v = m.invoke(null, 0x77071fdd);   // SIZE_1x1_CONNECT_GROUP_ITEM
-                    if (v instanceof Integer && (Integer) v > 0) return (Integer) v;
-                }
-            }
+            android.content.res.Resources res = any.getContext().getResources();
+            int px = res.getDimensionPixelSize(0x77071fdd);
+            if (px > 0) return px;
         } catch (Throwable ignored) {
         }
         return Math.round(46f * any.getResources().getDisplayMetrics().density);
@@ -1046,19 +1001,6 @@ final class CcGroupExpand {
         } catch (Throwable t) {
             return null;
         }
-    }
-
-    private static Object invoke(java.lang.reflect.Method m, Object o) {
-        try {
-            return (m == null || o == null) ? null : m.invoke(o);
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static String str(java.lang.reflect.Method m, Object o) {
-        Object v = invoke(m, o);
-        return v == null ? "null" : v.toString();
     }
 
     private static String val(java.lang.reflect.Field f, Object o) {
