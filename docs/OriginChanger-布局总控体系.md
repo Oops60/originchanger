@@ -228,9 +228,13 @@ VivoQsMixMusicContainer  extends  ResizableContainerView
 而 `ResizableContainerView` 的尺寸来自 `supportSizes` → `SizeSpec.widthPx`
 → `FlowItemResizeSizeResolver.resolve()` → `columnWidthPx` 算式。
 
-**所以给媒体卡设 `SIZE_2x2` 的资源值不会生效** —— 那个资源只在算式分支的
-`else` 里被用到（即 `columnWidthPx <= 0` 时）。正常运行时 `columnWidthPx > 0`，
-走的永远是算式。
+**实测更正（2026-12-05 下午）**：此前推断「给媒体卡设 `SIZE_2x2` 资源值不会生效」，
+这个结论过强。实际部署 `tile_2x2_width 528px -> 553px` 后，
+**连接卡和媒体卡都变大了**。
+
+说明媒体卡在正常运行时**也会读取这个资源值**，只是 `ResizableContainerView`
+的算式在某些路径上会覆盖/补充它。两者关系比「互斥」更复杂，
+更准确的描述是「媒体卡同时受资源值和算式影响」。
 
 ### 修正后的完整分类
 
