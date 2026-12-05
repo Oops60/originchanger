@@ -147,27 +147,55 @@ final class CcGridTuner {
     /** 1x2 高（dp）：iOS 109px/2556 = 4.26% -> 33.8dp */
     private static final float TILE_1X2_H_DP = 33.8f;
 
-    // ── 连接中心内小磁贴 ────────────────────────────────────────────
+    // ── 连接卡内 4 个小磁贴 ────────────────────────────────────────
     //
-    // 连接中心（VivoSuperQSConnectGroupTileViewImpl）是 wrap_content，
-    // 整体尺寸由子磁贴撑开。子磁贴走路径 A：
-    //   VivoSuperQSGroupItemTileViewImpl$$ExternalSyntheticLambda1
-    //     -> QsUtils.getFixedDimensionPixelSize(0x77071fdd)
+    // 连接卡（connect_group -> SIZE_2x2）内部是 2x2 排列的 4 个小磁贴。
+    // 尺寸走路径 A（VivoSuperQSGroupItemTileViewImpl$$ExternalSyntheticLambda1
+    //   -> QsUtils.getFixedDimensionPixelSize），可直接拦截。
+    //
+    // 比例依据：
+    //   iOS 2x2 卡 453px，内部小圆直径 204px -> 小圆/大卡 = 0.450
+    //   vivo 原生  132dp，内部磁贴 46dp     -> 小磁贴/大卡 = 0.348
+    //   要让干扰接近 iOS：138.3 * 0.450 = 62.3dp（放大 1.354 倍）
+    //
+    //   校验：62.3dp 恰等于列宽，符合 iOS「小圆直径 = 列宽」的设计。
+    //   布局：2*62.3 + 13.7 = 138.3dp = 卡宽，其中 13.7dp 正好是列间距。
     //
     // 编辑态（ConnectGroupEditViewModel / DragManager）用同一常量，
-    // 所以改这里普通态和编辑态会一起变，不会跳变。
+    // 所以普通态和编辑态会一起变，不会跳变。
 
-    /** SIZE_1x1_CONNECT_GROUP_ITEM 宽（原生 46dp） */
+    /** 连接卡内磁贴 宽（原生 46dp） */
     static final int RES_CG_ITEM_W = 0x77071fdd;
-    /** SIZE_1x1_CONNECT_GROUP_ITEM 高（原生 46dp） */
+    /** 连接卡内磁贴 高（原生 46dp） */
     static final int RES_CG_ITEM_H = 0x77071fdc;
+    /** 带描述时的图标宽（原生 26dp） */
+    static final int RES_CG_DESC_ICON_W = 0x77071fde;
+    /** 描述图标上边距（原生 6dp） */
+    static final int RES_CG_DESC_ICON_MT = 0x77071fc0;
+    /** 描述文字上边距（原生 29dp） */
+    static final int RES_CG_DESC_TEXT_MT = 0x77071fc1;
+    /** 描述文字最大宽（原生 34dp） */
+    static final int RES_CG_DESC_TEXT_MAXW = 0x77071fc2;
 
     /**
-     * 连接中心小磁贴尺寸（dp）。
-     * 原生 46dp。放大比例跟随列宽：46 * (62.3/56) = 51.2dp。
+     * 连接卡内磁贴尺寸（dp）。原生 46dp -> 50.8dp（放大 1.103 倍）。
+     *
+     * 【修正记录】此前误用 204px 当作 iOS 卡内小圆直径 —— 那是底部独立 1x1
+     * 磁贴的尺寸，不是卡内小圆。据此算出比例 0.450、目标 62.3dp，偏大 11.5dp。
+     *
+     * 从放大图实测 iOS 连接卡内的小圆：
+     *   蓝色 Wi-Fi 圆 162.5px、灰色飞行圆 170px，平均 166.2px = 55.4pt
+     *   比例 = 166.2 / 453 = 0.367
+     * vivo 卡宽 138.3dp × 0.367 = 50.8dp
      */
-    private static final float CG_ITEM_W_DP = 51.2f;
-    private static final float CG_ITEM_H_DP = 51.2f;
+    private static final float CG_SCALE = 50.8f / 46f;   // 1.103
+    private static final float CG_ITEM_W_DP = 50.8f;
+    private static final float CG_ITEM_H_DP = 50.8f;
+    /** 内部件按同一比例放大 */
+    private static final float CG_DESC_ICON_W_DP = 26f * CG_SCALE;
+    private static final float CG_DESC_ICON_MT_DP = 6f * CG_SCALE;
+    private static final float CG_DESC_TEXT_MT_DP = 29f * CG_SCALE;
+    private static final float CG_DESC_TEXT_MAXW_DP = 34f * CG_SCALE;
 
     /**
      * 是否启用部件尺寸调整。
@@ -180,7 +208,7 @@ final class CcGridTuner {
     private static final boolean ENABLE_TILE_2X2 = true;    // 对连接卡有效（路径A），媒体卡无效（路径B）
     private static final boolean ENABLE_TILE_1X2 = false;
     private static final boolean ENABLE_TILE_2X1 = true;
-    private static final boolean ENABLE_CG_ITEM = false;
+    private static final boolean ENABLE_CG_ITEM = true;
 
     /** 目标磁贴间隔（原生 6dp -> 10dp） */
     private static final float GRID_SPACING_DP = 6f;   // 原生 6dp（不调）
@@ -338,6 +366,10 @@ final class CcGridTuner {
             case RES_TILE_1X2_H: return "tile_1x2_height";
             case RES_CG_ITEM_W: return "connect_item_width";
             case RES_CG_ITEM_H: return "connect_item_height";
+            case RES_CG_DESC_ICON_W: return "connect_desc_icon_w";
+            case RES_CG_DESC_ICON_MT: return "connect_desc_icon_mt";
+            case RES_CG_DESC_TEXT_MT: return "connect_desc_text_mt";
+            case RES_CG_DESC_TEXT_MAXW: return "connect_desc_text_maxw";
             default: return null;
         }
     }
@@ -393,6 +425,22 @@ final class CcGridTuner {
         if (resId == RES_CG_ITEM_H) {
             if (!ENABLE_CG_ITEM) return origPx;
             return scaleTo(origPx, 46f, CG_ITEM_H_DP);
+        }
+        if (resId == RES_CG_DESC_ICON_W) {
+            if (!ENABLE_CG_ITEM) return origPx;
+            return scaleTo(origPx, 26f, CG_DESC_ICON_W_DP);
+        }
+        if (resId == RES_CG_DESC_ICON_MT) {
+            if (!ENABLE_CG_ITEM) return origPx;
+            return scaleTo(origPx, 6f, CG_DESC_ICON_MT_DP);
+        }
+        if (resId == RES_CG_DESC_TEXT_MT) {
+            if (!ENABLE_CG_ITEM) return origPx;
+            return scaleTo(origPx, 29f, CG_DESC_TEXT_MT_DP);
+        }
+        if (resId == RES_CG_DESC_TEXT_MAXW) {
+            if (!ENABLE_CG_ITEM) return origPx;
+            return scaleTo(origPx, 34f, CG_DESC_TEXT_MAXW_DP);
         }
         if (resId == RES_GRID_V_SPACING) {
             density = origPx / 6f;          // 原生 6dp
