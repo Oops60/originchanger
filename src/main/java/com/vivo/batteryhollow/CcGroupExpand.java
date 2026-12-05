@@ -141,6 +141,7 @@ final class CcGroupExpand {
 
     // ── 反射上下文（install 时一次性准备好） ────────────────────
     private static Class<?> sItemCls, sSlotCls, sSizeEnumCls, sCfgCls;
+    private static Class<?> sRepoCls;   // MergedQSTileLayoutRepository 本身
     private static java.lang.reflect.Field sFItems, sFChild, sFRow, sFCol;
     private static java.lang.reflect.Method sMRemove, sMAdd, sMGetSpec, sMGetSize, sMGetSlot,
             sMGetChild, sMGetValue;
@@ -162,6 +163,7 @@ final class CcGroupExpand {
         if (xposed == null || pluginCl == null) return;
         try {
             Class<?> repoCls = Class.forName(CLS_REPO, false, pluginCl);
+            sRepoCls = repoCls;
             sItemCls = Class.forName(CLS_ITEM, false, pluginCl);
             sSlotCls = Class.forName(CLS_SLOT, false, pluginCl);
             sCfgCls = Class.forName(CLS_CFG, false, pluginCl);
@@ -458,7 +460,10 @@ final class CcGroupExpand {
      */
     private static boolean persistConfig(Object repo, Object mvvmCfg) {
         try {
-            java.lang.reflect.Field fGson = field((Class<?>) repo.getClass(), "gson");
+            // 用 install 时缓存的真实类，避免 repo.getClass() 在某些代理/包装
+            // 场景下不是 MergedQSTileLayoutRepository 本身
+            Class<?> rc = (sRepoCls != null) ? sRepoCls : repo.getClass();
+            java.lang.reflect.Field fGson = field(rc, "gson");
             if (fGson == null || sMPersistSave == null) return false;
             Object gsonObj = fGson.get(repo);
             if (gsonObj == null) return false;
