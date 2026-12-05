@@ -1333,3 +1333,57 @@ pillHeight = dp(72)
 
 当前代码是 A。如果用户更想要 HC 那种"浮层铺开"的观感，需要另写一套
 （工作量大，但视觉上更接近 HC / iOS）。
+
+
+---
+
+## 二十二、待命 APK 的完整性校验（部署前确认）
+
+> 第 18 轮。设备长期离线，先把"醒来后能不能直接装"这件事确认掉。
+
+### 校验结果（全部通过）
+
+| 项目 | 结果 |
+|---|---|
+| `META-INF/xposed/java_init.list` | ✅ 存在，指向 `com.vivo.batteryhollow.BatteryHollowModule` |
+| `META-INF/xposed/module.prop` | ✅ 存在 |
+| `META-INF/xposed/scope.list` | ✅ 存在，内容 `com.android.systemui` |
+| `classes.dex` | ✅ 存在 |
+| `AndroidManifest.xml` | ✅ 存在（2804 字节） |
+| 签名 | ✅ `META-INF/POWERBTN.SF` + `POWERBTN.RSA` |
+| APK 大小 | 189,040 字节 |
+
+### module.prop 内容
+
+```properties
+minApiVersion=101
+targetApiVersion=102
+staticScope=false
+description=OriginChanger: HyperChanger 控制中心适配 (面板/磁贴玻璃 + 消费链) + 镂空电池 + 网络卡片(原 qscard 已并入)
+```
+
+> `staticScope=false` → 安装后**需要在 LSPosed 里手动勾选作用域**
+> （SystemUI / com.android.systemui）。如果模块"装上没反应"，先查这里。
+
+### 作用域
+
+```
+com.android.systemui
+```
+
+只声明了 SystemUI，符合本模块所有功能（控制中心）的需求。
+
+### 部署步骤（不需要 root）
+
+```powershell
+adb -s 10AFA72R0F0039J install -r out\BatteryHollow.apk
+# 重启一次让 LSPosed 加载新 dex
+# 然后在 LSPosed 里确认 OriginChanger 已启用且作用域勾选了系统界面
+```
+
+### 一项存疑（上床前记下）
+
+`module.prop` 里的中文描述在**某些工具读取时会显示乱码**，
+但源文件本身是正确的 UTF-8（已用十六进制逐字节确认）。
+这只影响 LSPosed 管理器里的描述显示，不影响功能。
+如果看着别扭，可以改成纯英文，但不值得为此重新打包。
