@@ -106,6 +106,42 @@ final class CcBigCardCorner {
     /** 测试：给媒体卡画红色背景 */
     private static final boolean MEDIA_PAINT_TEST = false;
 
+    /**
+     * 媒体卡圆角（新路径，2026-12-05）。
+     *
+     * ── 之前为什么全都失败 ────────────────────────────────
+     * 之前一直对 VivoMaterialBlurDelegator.setMaterialCornerRadius 寄予厚望，
+     * 但 smali 证实：该方法内部是
+     *   CachedReflectUtils.invokeMethod(view, "setMaterialCornerRadius", ...)
+     * ——**反射调用 view 自身的同名方法**，找不到就静默返回，不抛异常。
+     *
+     * 而整个插件里实现 setMaterialCornerRadius 的只有两个类：
+     *   VivoVolumeSeekbarBackground.setMaterialCornerRadius()   （无参）
+     *   Builder.setMaterialCornerRadius(F)
+     * 媒体卡路径上的任何 View 都没有这个方法 → 反射必然失败 → 改不动。
+     *
+     * ── 正确路径 ────────────────────────────────────────
+     * VivoBaseQSTileViewImpl.initBgView()（smali L3269-3336）：
+     *   v0 = new VivoEffectSimpleView(context, null, 0, 0xe);
+     *   this.bgView = v0;
+     *
+     * 而 VivoEffectSimpleView 有**真实实现**的圆角方法：
+     *   setCustomRadius(F, F)
+     *   setCustomFilletProvider(CustomFilletProvider)
+     *   updateFilletClipPath()
+     *
+     * 媒体卡的 customView 通过 setHwlayParentView(this) 挂在
+     * VivoSuperQSTileCustomViewImpl 上（smali L2948），
+     * 所以它的玻璃就是这个父级 tile view 的 bgView。
+     *
+     * → hook initBgView，若该 tile 的子树里有媒体卡，就对 bgView
+     *   调 setCustomRadius。
+     */
+    private static final boolean MEDIA_BGVIEW_CUSTOM_RADIUS = true;
+
+    /** 媒体卡目标圆角（dp）。iOS 大卡约 38pt → 360/393*38 = 34.8dp */
+    private static final float MEDIA_RADIUS_DP = 34.8f;
+
     /** 媒体卡圆角承载者的 OutlineProvider 类名（OriginOS 混淆名） */
     private static final String MEDIA_PROBE_TAG = "com.originui.core.utils.c";
 
@@ -358,6 +394,10 @@ final class CcBigCardCorner {
                                         // 判定推迟到 provider 回调时（那时子树一定完整）
                                         installFilletProbe(bgView, pluginCl, sink,
                                                 "MEDIA?" + System.identityHashCode(tile));
+                                        if (MEDIA_BGVIEW_CUSTOM_RADIUS
+                                                && isMediaTileGlass(bgView)) {
+                                            applyMediaCustomRadius(bgView, sink);
+                                        }
                                     }
                                 });
                     } catch (Throwable t) {
@@ -510,6 +550,42 @@ final class CcBigCardCorner {
      *         RelativeLayout 528x528 bg=ColorDrawable clip[outline=com.originui.core.utils.c]  ← 这个
      *           LinearLayout 528x96 / ImageButton x3
      */
+    /**
+     * 对媒体卡的玻璃层（VivoEffectSimpleView）直接调 setCustomRadius(F, F)。
+     *
+     * VivoEffectSimpleView 的 setCustomRadius 是**真实实现**（不是空方法），
+     * 内部会更新 fillet 几何并触发重绘。
+     */
+    private static void applyMediaCustomRadius(View bgView, LogSink sink) {
+        try {
+            // 只处理玻璃层
+            if (!"com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectSimpleView"
+                    .equals(bgView.getClass().getName())) {
+                return;
+            }
+            float rPx = MEDIA_RADIUS_DP * bgView.getResources()
+                    .getDisplayMetrics().density;
+            Method m = bgView.getClass().getMethod(
+                    "setCustomRadius", float.class, float.class);
+            m.setAccessible(true);
+            m.invoke(bgView, rPx, rPx);
+            // 触发几何更新
+            try {
+                Method upd = bgView.getClass()
+                        .getMethod("updateFilletClipPath");
+                upd.setAccessible(true);
+                upd.invoke(bgView);
+            } catch (Throwable ignored) {
+            }
+            bgView.invalidate();
+            sink.log(Log.INFO, TAG, "media customRadius -> " + MEDIA_RADIUS_DP
+                    + "dp (" + rPx + "px) on bgView");
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "media customRadius fail: " + t);
+            Safety.fail("media-custom-radius", t);
+        }
+    }
+
     private static void applyCornerToClippedDescendant(View root, LogSink sink) {
         final float r = MEDIA_TEST_RADIUS_DP * root.getResources().getDisplayMetrics().density;
         int changed = 0;
