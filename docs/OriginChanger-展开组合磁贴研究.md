@@ -785,3 +785,78 @@ new TileLayoutItem(
 
 > 代码里因此不需要 `EXPAND_SIZE` 参与逻辑；原常量已改成注释性说明
 > `EXPAND_SIZE_NOTE`，避免误导后续维护者以为可以调。
+
+
+---
+
+## 十五、★ 竞态缺陷与原子化修复
+
+### 缺陷：两套异步 API 跑在 Dispatchers.IO 上
+
+`MergedQSTileLayoutRepository.scope` 的 dispatcher 是 **`Dispatchers.IO`**（L76）：
+
+```java
+Dispatchers.getIO()  →  CoroutineScope(...)  →  iput scope
+```
+
+而这两个方法都是 `scope.launch { ... }`：
+
+| 方法 | 是否异步 | 是否持 outerLayoutMutex |
+|---|---|---|
+| `addTileToOuterLayout` | 是（L535-563 launch） | 是 |
+| `removeSpecsFromOuterLayout` | 是（L3281-3309 launch） | 是（L273 lock / L672 unlock） |
+
+**锁保证了不会数据损坏，但 `Dispatchers.IO` 是多线程池，执行顺序不保证。**
+
+原来 `expand()` 的写法：
+
+```java
+removeSpecs(repo, ["connect_group"]);   // 协程 A
+addSpec(repo, idx,   "wifi");           // 协程 B
+addSpec(repo, idx+1, "cellular");       // 协程 C
+addSpec(repo, idx+2, "offline");        // 协程 D
+```
+
+A/B/C/D 的执行顺序不确定 → 子磁贴插入位置可能错乱；
+而且每次都会 `relayoutItems + saveTileLayoutConfig`，共 **N+1 次落盘**，
+中间态可能被 UI 观察到。
+
+> `addTileToOuterLayout` 内部对 index 有越界保护（L513-550）：
+> `index < 0` 或 `index >= size` 时退化为**追加到末尾**，所以不会崩，
+> 但位置就不对了。
+
+### 修复：一次性同步构造 + 单次 setValue
+
+新增 `expandAtomic(repo, idx, childSpecs, sink)`：
+
+```java
+1 read  repo.tileLayoutConfigFlow.getValue().getItems()
+2 build 新 ArrayList<Object>：
+     遍历原 items，遇到 idx 位置就把所有 childSpec 依次插入
+     （每个 child 用 new TileLayoutItem(spec, SIZE_2x1, TileSlot(0,0), null, null)）
+     跳过 connect_group 本身（双保险）
+3 调    vivo 自己的 static access$relayoutItems(repo, list) 重排 slot
+4 包成  new TileLayoutConfig(relaid)
+5 写回  repo._tileLayoutConfigFlow.setValue(cfg)     ← 同步、原子
+```
+
+**全程同步、单次，顺序和最终布局完全确定，只更新一次 flow。**
+
+`expand()` 的流程改为：先试 `expandAtomic`，失败才回退到旧的多次异步路径。
+
+### 反射件（install 时一次性绑定）
+
+| 字段 | 目标 |
+|---|---|
+| `sMRelayout` | `access$relayoutItems(repo, ArrayList)` static |
+| `sFUnderscoreFlow` | `_tileLayoutConfigFlow` |
+| `sMSetValue` | `MutableStateFlow.setValue(Object)` |
+| `sMCtorItem5` | `TileLayoutItem(String,TileSizeEnum,TileSlot,TileRecord,List)` |
+| `sMCtorSlot` | `TileSlot(int,int)` |
+| `sSize2x1` | `TileSizeEnum.SIZE_2x1` |
+
+> 构造器按**位置+类型**匹配（第 4 参是 `TileRecord`，不硬编码其类名），
+> 避免 `getDeclaredConstructor` 因类型不符返回 null 导致整条原子路径失效。
+> 数组化传参 `newInstance(new Object[]{...})` 避免连续 `null` 被当成 varargs。
+
+启动日志会打印 `atomic=true/false`，一眼看出原子路径是否可用。

@@ -145,6 +145,14 @@ final class CcGroupExpand {
     private static java.lang.reflect.Method sMRemove, sMAdd, sMGetSpec, sMGetSize, sMGetSlot,
             sMGetChild, sMGetValue;
 
+    // ── 原子展开路径所需 ───────────────────────────────────────
+    private static java.lang.reflect.Method sMRelayout;          // access$relayoutItems(static)
+    private static java.lang.reflect.Field sFUnderscoreFlow;     // _tileLayoutConfigFlow
+    private static java.lang.reflect.Method sMSetValue;          // MutableStateFlow.setValue
+    private static java.lang.reflect.Constructor<?> sMCtorItem5; // TileLayoutItem(spec,size,slot,record,child)
+    private static java.lang.reflect.Constructor<?> sMCtorSlot;  // TileSlot(row,col)
+    private static Object sSize2x1;                              // TileSizeEnum.SIZE_2x1
+
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final CcBigCardCorner.LogSink sink) {
         if (xposed == null || pluginCl == null) return;
@@ -172,12 +180,61 @@ final class CcGroupExpand {
             // 变更 API
             //   removeSpecsFromOuterLayout(Collection)V
             //   addTileToOuterLayout(int, String)V     ← 内部已含 relayout + 保存
-            //   access$relayoutItems(repo, ArrayList)ArrayList  （static，暂不直接调用）
+            //   access$relayoutItems(repo, ArrayList)ArrayList  （static）
             sMRemove = findMethod1(repoCls, "removeSpecsFromOuterLayout",
                     java.util.Collection.class);
             sMAdd = findMethod2(repoCls, "addTileToOuterLayout", int.class, String.class);
 
-            sink.log(Log.INFO, TAG, "classes ready; mutation=" + ALLOW_MUTATION);
+            // ── 原子路径所需的反射件 ──────────────────────────
+            for (java.lang.reflect.Method m : repoCls.getDeclaredMethods()) {
+                if (m.getName().endsWith("relayoutItems")
+                        && m.getParameterCount() == 2
+                        && java.lang.reflect.Modifier.isStatic(m.getModifiers())) {
+                    m.setAccessible(true);
+                    sMRelayout = m;
+                    break;
+                }
+            }
+            sFUnderscoreFlow = field(repoCls, "_tileLayoutConfigFlow");
+            sMSetValue = findMethod1(
+                    sFUnderscoreFlow == null ? null : sFUnderscoreFlow.getType(),
+                    "setValue", Object.class);
+            try {
+                // mvvm 版构造：<init>(String spec, TileSizeEnum size, TileSlot slot,
+                //                     TileRecord record, List childItems)
+                // 第 4 参是 TileRecord（另一个类），不硬编码类型，按位置匹配。
+                for (java.lang.reflect.Constructor<?> c : sItemCls.getDeclaredConstructors()) {
+                    Class<?>[] pt = c.getParameterTypes();
+                    if (pt.length == 5
+                            && pt[0] == String.class
+                            && pt[1] == sSizeEnumCls
+                            && pt[2] == sSlotCls
+                            && java.util.List.class.isAssignableFrom(pt[4])) {
+                        c.setAccessible(true);
+                        sMCtorItem5 = c;
+                        break;
+                    }
+                }
+            } catch (Throwable t) {
+                sMCtorItem5 = null;
+            }
+            try {
+                sMCtorSlot = sSlotCls.getDeclaredConstructor(int.class, int.class);
+                sMCtorSlot.setAccessible(true);
+            } catch (Throwable t) {
+                sMCtorSlot = null;
+            }
+            try {
+                java.lang.reflect.Field f2x1 = sSizeEnumCls.getDeclaredField("SIZE_2x1");
+                f2x1.setAccessible(true);
+                sSize2x1 = f2x1.get(null);
+            } catch (Throwable t) {
+                sSize2x1 = null;
+            }
+
+            sink.log(Log.INFO, TAG, "classes ready; mutation=" + ALLOW_MUTATION
+                    + " atomic=" + (sMRelayout != null && sMSetValue != null
+                            && sMCtorItem5 != null && sSize2x1 != null));
 
             if (ENABLE_DIAG) {
                 xposed.hook(repoCls.getDeclaredConstructors()[0])
@@ -259,24 +316,91 @@ final class CcGroupExpand {
             // 备份当前配置
             backup(repo);
 
-            // 先移除组合。注意索引前移：
-            //   原 [group(0), music(1), ...] → 移除后 [music(0), ...]
-            removeSpecs(repo, java.util.Collections.singletonList(SPEC_GROUP));
+            // ★ 用一次性同步构造，避免多次异步调用（Dispatchers.IO 顺序不保证）
+            if (expandAtomic(repo, idx, childSpecs, sink)) {
+                sink.log(Log.INFO, TAG, "expand done (atomic)");
+                return true;
+            }
 
-            // 再逐个插入到原组合位置。addTileToOuterLayout 内部持有
-            // outerLayoutMutex.lock()，多个调用会串行执行，因此"每次 +1"是安全的：
-            //   add(0,wifi)    → [wifi(0), music(1), ...]
-            //   add(1,cellular)→ [wifi(0), cellular(1), music(2), ...]
-            //   add(2,offline) → [wifi(0), cellular(1), offline(2), music(3), ...]
-            // 每次调用内部都会 relayoutItems + 保存，无需额外 save。
+            // 回退：旧的多次异步路径（顺序可能不稳，仅当原子路径不可用时）
+            sink.log(Log.WARN, TAG, "atomic path unavailable, falling back");
+            removeSpecs(repo, java.util.Collections.singletonList(SPEC_GROUP));
             int at = idx;
             for (String sp : childSpecs) {
                 addSpec(repo, at++, sp);
             }
-            sink.log(Log.INFO, TAG, "expand done");
+            sink.log(Log.INFO, TAG, "expand done (fallback)");
             return true;
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "expand fail: " + t);
+            return false;
+        }
+    }
+
+    /**
+     * 原子展开：一次同步构造出完整的新配置并写回 flow。
+     *
+     * 为什么需要它：`addTileToOuterLayout` 与 `removeSpecsFromOuterLayout`
+     * 都是 `scope.launch`，而 scope 用的是 **Dispatchers.IO**（多线程池）。
+     * 虽然两者共用 `outerLayoutMutex` 保证互斥不会损坏数据，但**执行顺序
+     * 不确定**，多次调用可能导致子磁贴插入位置错乱、以及 N+1 次落盘。
+     *
+     * 这里改成：
+     *   1 读当前 items
+     *   2 内存里移除 connect_group、在原位置插入子项（各 SIZE_2x1）
+     *   3 调 vivo 自己的 access$relayoutItems 重排 slot
+     *   4 new TileLayoutConfig(list) 并 setValue 到 _tileLayoutConfigFlow
+     *
+     * 全程同步、单次，顺序与最终布局完全确定。
+     *
+     * @return true 表示原子路径成功
+     */
+    private static boolean expandAtomic(Object repo, int idx,
+                                        java.util.List<String> childSpecs,
+                                        CcBigCardCorner.LogSink sink) {
+        try {
+            if (sMRelayout == null || sFItems == null || sCfgCls == null
+                    || sFUnderscoreFlow == null || sMSetValue == null
+                    || sMCtorItem5 == null || sMCtorSlot == null || sSize2x1 == null) {
+                return false;
+            }
+            java.util.List<?> items = currentItems(repo);
+            if (items == null || items.isEmpty()) return false;
+
+            java.util.ArrayList<Object> list = new java.util.ArrayList<>();
+            for (int i = 0; i < items.size(); i++) {
+                if (i == idx) {
+                    // 在该位置插入所有子项（顺序保持 childSpecs 的顺序）
+                    for (String sp : childSpecs) {
+                        Object slot = sMCtorSlot.newInstance(
+                                new Object[]{Integer.valueOf(0), Integer.valueOf(0)});
+                        Object it = sMCtorItem5.newInstance(new Object[]{
+                                sp, sSize2x1, slot, null, null});
+                        list.add(it);
+                    }
+                    continue;
+                }
+                Object it = items.get(i);
+                String sp = str(sMGetSpec, it);
+                if (SPEC_GROUP.equals(sp)) continue;   // 双保险：跳过组合本身
+                list.add(it);
+            }
+
+            // vivo 自己的重排逻辑，4 列网格
+            Object relaid = sMRelayout.invoke(null, repo, list);
+            if (!(relaid instanceof java.util.ArrayList)) relaid = list;
+
+            Object cfg = sCfgCls.getConstructor(java.util.List.class).newInstance(relaid);
+
+            Object flow = sFUnderscoreFlow.get(repo);
+            if (flow == null) return false;
+            sMSetValue.invoke(flow, cfg);
+
+            sink.log(Log.INFO, TAG, "atomic expand: " + items.size()
+                    + " -> " + ((java.util.List<?>) relaid).size() + " items");
+            return true;
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "expandAtomic fail: " + t);
             return false;
         }
     }
