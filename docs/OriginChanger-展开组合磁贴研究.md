@@ -916,3 +916,102 @@ classes ready; mutation=false atomic=true persist=true
 - `atomic`：relayoutItems / setValue / 5参构造 / SIZE_2x1 是否全部绑定成功
 - `persist`：`saveTileLayoutConfig` 是否找到
 两者任一为 false，展开会自动退回旧的多次异步路径。
+
+
+---
+
+## 十七、醒手上机清单（按顺序执行，每步都有验证点）
+
+> 静态工作已全部完成：展开/收起都原子化、持久化、边界保护、编译通过、
+> 全部开关默认关闭。剩下的是实机验证。
+
+### 第 0 步：确认设备
+
+```powershell
+adb devices          # 需要 10AFA72R0F0039J 或 192.168.5.23:5555
+```
+
+若无线掉了而 USB 在：`powershell -File .\build\reconnect_wireless.ps1`
+
+### 第 1 步：安装（不需要 root）
+
+```powershell
+adb -s 10AFA72R0F0039J install -r out\BatteryHollow.apk
+```
+
+### 第 2 步：重启一次，让 LSPosed 加载新 dex
+
+不需要 root —— LSPosed 开机自动注入。
+
+### 第 3 步：★ 看自检日志（最关键的一步）
+
+```powershell
+adb logcat -d -s CcGroupExpand:I | Select-String "classes ready"
+```
+
+期望输出：
+
+```
+classes ready; mutation=false atomic=true persist=true
+```
+
+- `atomic=true` → relayoutItems / setValue / 5参构造 / SIZE_2x1 全部绑定成功
+- `persist=true` → saveTileLayoutConfig 找到
+- 任一为 false → 会走回退路径，需要查是哪一项绑定失败
+
+### 第 4 步：导出现有布局，看清 connect_group 真实结构
+
+打开一次控制中心（让 repo 构造），然后：
+
+```powershell
+adb -s 10AFA72R0F0039J shell cat /sdcard/originchanger_layout.json
+adb logcat -d -s CcGroupExpand:I
+```
+
+日志会逐项打印 `#i spec=... size=... slot=[row,col] child=N`，
+以及 connect_group 的每个 `child[k]`。
+
+**这一步要确认三件事**：
+1. `connect_group` 的 size 到底是 `SIZE_2x2` 还是别的
+2. 它有 **几个** childItems（预期 3）
+3. child 的 spec 是什么（预期 wifi/cellular/offline 之类）
+
+> 如果 child 数量不是 3，或 spec 不在白名单里，需要先调整
+> `CONNECT_SPECS` 再继续。
+
+### 第 5 步：打开开关，重新编译部署
+
+在 `CcGroupExpand.java` 里改：
+
+```java
+private static final boolean ALLOW_MUTATION  = true;
+private static final boolean ENABLE_HOTZONE  = true;
+private static final boolean VISIBLE_BUTTON  = false;   // 先试透明热区（方案B）
+```
+
+然后 `build.ps1` → 装 → 重启。
+
+### 第 6 步：验证展开
+
+1. 展开控制中心
+2. **点连接组合的右下角**（透明热区覆盖 `br_container`）
+3. 期望：组合消失，wifi/cellular/... 变成 2x1 卡片，一行两个
+4. logcat 应出现 `hotzone clicked, grouped=true` → `atomic expand: N -> M items, persisted=true`
+
+再点一次同样位置应触发收起（`grouped=false` → `atomic collapse`）。
+
+### 第 7 步：出问题时的回退
+
+- 备份在 `/sdcard/originchanger_layout.backup.json`
+- 想恢复原布局：在控制中心编辑态里手动把磁贴拖回组合，或把
+  `ALLOW_MUTATION` 改回 false 重新部署
+- 最坏情况：清除 SystemUI 数据的 QS 布局（设置里重置控制中心布局）
+
+### 已知待观察项
+
+| 项 | 说明 |
+|---|---|
+| 展开后 `music`/`volume_group` 的位置 | relayoutItems 按 4 列网格重排，顺序可能与预期不同 |
+| 收起时 child 数量 < 3 | 会主动拒绝（vivo 约束"最少保留3个开关"），日志有提示 |
+| 落盘时机 | `persisted=true` 表示已排队保存；若重启后回退，说明持久化层转换需调整 |
+| 方案 A 按钮观感 | `VISIBLE_BUTTON=true` 后再评估，可能需要调 `CcExpandButton` 的配色比例 |
