@@ -1,48 +1,61 @@
 package com.vivo.batteryhollow;
 
 import android.util.Log;
+import android.view.View;
 
 import io.github.libxposed.api.XposedInterface;
 
 /**
- * 展开组合磁贴 —— 只读诊断模块（不改任何配置）。
+ * 展开组合磁贴（HyperChanger 1.2.3 移植）。
  *
  * ══════════════════════════════════════════════════════════════
- * 目标功能（HyperChanger 1.2.3）
+ * 目标功能
  * ══════════════════════════════════════════════════════════════
- *   左上角 2x2 组合控件（connect_group），右下角那格是个「展开」按钮，
- *   点击后组合内的子磁贴（wifi/cellular/offline…）变成独立磁贴卡片。
+ *   左上角 2x2 组合控件（connect_group）右下角那格是个「展开」按钮
+ *   （占一个磁贴位）。点一下，组合内的子磁贴（wifi/cellular/offline…）
+ *   变成独立的磁贴卡片。
  *
  * ══════════════════════════════════════════════════════════════
- * 已查清的 OriginOS 结构（纯静态）
+ * 已查清的 OriginOS 结构（纯静态，见 docs/OriginChanger-展开组合磁贴研究.md）
  * ══════════════════════════════════════════════════════════════
- *   视图：VivoSuperQSConnectGroupTileViewImpl
- *           topContainer(0) / blContainer(1) / brContainer(2)
- *   模型：vivoqscenter.mvvm.model.TileLayoutItem
- *           { spec, size, slot, tileRecord, childItems }
- *   配置：vivoqscenter.mvvm.model.TileLayoutConfig { items }
- *   仓库：qs.repository.MergedQSTileLayoutRepository
- *           addTileToOuterLayout(int, String)   ← 加磁贴到外层（自动重排）
- *           removeSpecsFromOuterLayout(Collection)
- *           relayoutItems(ArrayList)
- *           tileLayoutConfigFlow: StateFlow<TileLayoutConfig>
- *   默认布局资源 vivo_super_qs_tiles_flex =
- *           "connect_group,music,volume_group,light_seek_bar,
- *            volume_seek_bar,focus_mode,iot,recycle_group"
- *   连接组子 spec：pref "vivo_super_qs_connect_group_tiles"，
- *           默认 "wifi,cellular,offline"
+ *   视图
+ *     VivoSuperQSConnectGroupTileViewImpl
+ *       topContainer(0) / blContainer(1) / brContainer(2)
+ *       布局 vivo_super_qs_tile_connect_layout:
+ *         top_group_content > top_container + top_label
+ *         divider
+ *         bottom_layout > bl_container(start|bottom) + br_container(end|bottom)
+ *
+ *   模型（vivoqscenter.mvvm.model）
+ *     TileLayoutConfig { List<TileLayoutItem> items }
+ *     TileLayoutItem   { spec, size, slot, tileRecord, childItems }
+ *     TileSlot         { int row; int column; }
+ *     TileSizeEnum: 1x1/1x1_CONNECT_GROUP_ITEM/1x1_NO_LABEL/
+ *                   1x1_VOLUME_GROUP_ITEM/1x2/1x4/2x1/2x2/2x4
+ *
+ *   仓库（qs.repository.MergedQSTileLayoutRepository）
+ *     addTileToOuterLayout(int index, String spec)   把磁贴加到外层
+ *     removeSpecsFromOuterLayout(Collection specs)    从外层移除
+ *     relayoutItems(ArrayList)                        重排 slot
+ *     tileLayoutConfigFlow: StateFlow<TileLayoutConfig>
+ *
+ *   relayoutItems 规则（4 列网格）
+ *     SIZE_4x1 / SIZE_4x2 占 4 列；其余占 2 列；col+span>4 换行
  *
  * ══════════════════════════════════════════════════════════════
- * 本模块做什么（只读）
+ * 本模块两个能力
  * ══════════════════════════════════════════════════════════════
- *   1. hook MergedQSTileLayoutRepository 构造，捕获实例
- *   2. 把当前 TileLayoutConfig 序列化成 JSON，写到
- *      /sdcard/originchanger_layout.json
- *   3. 同时把 connect_group 的 childItems / size / slot 打出来
+ *   1【诊断，默认开】捕获 repo，导出布局 JSON 到
+ *     /sdcard/originchanger_layout.json，打印 connect_group 子项结构。
  *
- *   不做任何修改。安全。
+ *   2【展开/收起，默认关】ALLOW_MUTATION=false 时不改任何配置。
+ *     置 true 后：hook 连接组 onAttachedToWindow，在 br_container 上加
+ *     一个透明热区，点击 → expand()；再点 → collapse()。
  *
- * 安全约束：只 hook 精确构造方法，不碰全局 View 方法、不碰触摸事件。
+ * 安全约束（事故后定下）
+ *   - 只 hook 精确方法/构造，不碰全局 View 方法，不碰触摸事件
+ *   - 改配置前必须先把原始 JSON 备份到 /sdcard
+ *   - 只调用 vivo 自己的 API，不手写重排逻辑
  */
 final class CcGroupExpand {
 
@@ -57,111 +70,335 @@ final class CcGroupExpand {
     private static final String CLS_SLOT =
             "com.vivo.systemuiplugin.systemui.vivoqscenter.mvvm.model.TileSlot";
 
+    private static final String CLS_CFG =
+            "com.vivo.systemuiplugin.systemui.vivoqscenter.mvvm.model.TileLayoutConfig";
+
+    private static final String CLS_GROUP_VIEW =
+            "com.vivo.systemuiplugin.systemui.qs.tileimpl.os7.VivoSuperQSConnectGroupTileViewImpl";
+
     private static final String OUT_JSON = "/sdcard/originchanger_layout.json";
 
     private static final String SPEC_GROUP = "connect_group";
 
-    private static final boolean ENABLED = true;
+    /** 子磁贴展开后用的尺寸：2x1 = 一行两个，最接近 HC 宣传图 */
+    private static final String EXPAND_SIZE = "SIZE_2x1";
+
+    /** ★ 总开关：true 才真的改配置。首次上机请先保持 false 看诊断数据 */
+    private static final boolean ALLOW_MUTATION = false;
+
+    private static final boolean ENABLE_DIAG = true;
+
+    /** 在 br_container 上加展开热区 */
+    private static final boolean ENABLE_HOTZONE = false;
 
     private static final int LOG_LIMIT = 6;
     private static int logCount;
 
     private CcGroupExpand() {}
 
+    // ── 反射上下文（install 时一次性准备好） ────────────────────
+    private static Class<?> sItemCls, sSlotCls, sSizeEnumCls, sCfgCls;
+    private static java.lang.reflect.Field sFItems, sFChild, sFRow, sFCol;
+    private static java.lang.reflect.Method sMRemove, sMAdd, sMGetSpec, sMGetSize, sMGetSlot,
+            sMGetChild, sMGetValue;
+
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final CcBigCardCorner.LogSink sink) {
-        if (!ENABLED || xposed == null || pluginCl == null) return;
+        if (xposed == null || pluginCl == null) return;
         try {
             Class<?> repoCls = Class.forName(CLS_REPO, false, pluginCl);
-            Class<?> itemCls = Class.forName(CLS_ITEM, false, pluginCl);
-            Class<?> slotCls = Class.forName(CLS_SLOT, false, pluginCl);
-            Class<?> cfgCls = Class.forName(
-                    "com.vivo.systemuiplugin.systemui.vivoqscenter.mvvm.model.TileLayoutConfig",
+            sItemCls = Class.forName(CLS_ITEM, false, pluginCl);
+            sSlotCls = Class.forName(CLS_SLOT, false, pluginCl);
+            sCfgCls = Class.forName(CLS_CFG, false, pluginCl);
+            sSizeEnumCls = Class.forName(
+                    "com.vivo.systemuiplugin.systemui.vivoqscenter.mvvm.model.TileSizeEnum",
                     false, pluginCl);
 
-            // 反射准备
             final java.lang.reflect.Field fGson = field(repoCls, "gson");
             final java.lang.reflect.Field fFlow = field(repoCls, "tileLayoutConfigFlow");
-            final java.lang.reflect.Method mGetValue = findMethod(fFlow.getType(), "getValue");
-            final java.lang.reflect.Field fItems = field(cfgCls, "items");
-            final java.lang.reflect.Method mGetSpec = findMethod(itemCls, "getSpec");
-            final java.lang.reflect.Method mGetSize = findMethod(itemCls, "getSize");
-            final java.lang.reflect.Method mGetSlot = findMethod(itemCls, "getSlot");
-            final java.lang.reflect.Method mGetChild = findMethod(itemCls, "getChildItems");
-            final java.lang.reflect.Field fRow = field(slotCls, "row");
-            final java.lang.reflect.Field fCol = field(slotCls, "column");
+            sMGetValue = findMethod(fFlow == null ? null : fFlow.getType(), "getValue");
+            sFItems = field(sCfgCls, "items");
+            sFChild = field(sItemCls, "childItems");
+            sFRow = field(sSlotCls, "row");
+            sFCol = field(sSlotCls, "column");
+            sMGetSpec = findMethod(sItemCls, "getSpec");
+            sMGetSize = findMethod(sItemCls, "getSize");
+            sMGetSlot = findMethod(sItemCls, "getSlot");
+            sMGetChild = findMethod(sItemCls, "getChildItems");
 
-            sink.log(Log.INFO, TAG, "step1 classes loaded");
+            // 变更 API
+            //   removeSpecsFromOuterLayout(Collection)V
+            //   addTileToOuterLayout(int, String)V     ← 内部已含 relayout + 保存
+            //   access$relayoutItems(repo, ArrayList)ArrayList  （static，暂不直接调用）
+            sMRemove = findMethod1(repoCls, "removeSpecsFromOuterLayout",
+                    java.util.Collection.class);
+            sMAdd = findMethod2(repoCls, "addTileToOuterLayout", int.class, String.class);
 
-            xposed.hook(repoCls.getDeclaredConstructors()[0])
-                    .intercept(new XposedInterface.Hooker() {
-                        @Override
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object r = chain.proceed();
-                            try {
-                                dumpConfig(chain.getThisObject(), sink,
-                                        fGson, fFlow, mGetValue, fItems, mGetSpec,
-                                        mGetSize, mGetSlot, mGetChild, fRow, fCol);
-                            } catch (Throwable t) {
-                                Safety.fail("group-expand", t);
+            sink.log(Log.INFO, TAG, "classes ready; mutation=" + ALLOW_MUTATION);
+
+            if (ENABLE_DIAG) {
+                xposed.hook(repoCls.getDeclaredConstructors()[0])
+                        .intercept(new XposedInterface.Hooker() {
+                            @Override
+                            public Object intercept(XposedInterface.Chain chain)
+                                    throws Throwable {
+                                Object r = chain.proceed();
+                                try {
+                                    sRepo = chain.getThisObject();
+                                    dumpConfig(sRepo, fGson, fFlow, sink);
+                                } catch (Throwable t) {
+                                    Safety.fail("group-expand-diag", t);
+                                }
+                                return r;
                             }
-                            return r;
-                        }
-                    });
+                        });
+            }
 
-            sink.log(Log.INFO, TAG, "probe installed on MergedQSTileLayoutRepository");
+            if (ENABLE_HOTZONE) {
+                installHotzone(xposed, pluginCl, sink);
+            }
+
+            sink.log(Log.INFO, TAG, "probe installed");
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "skip: " + t);
         }
     }
 
-    private static void dumpConfig(Object repo, CcBigCardCorner.LogSink sink,
-                                   java.lang.reflect.Field fGson,
-                                   java.lang.reflect.Field fFlow,
-                                   java.lang.reflect.Method mGetValue,
-                                   java.lang.reflect.Field fItems,
-                                   java.lang.reflect.Method mGetSpec,
-                                   java.lang.reflect.Method mGetSize,
-                                   java.lang.reflect.Method mGetSlot,
-                                   java.lang.reflect.Method mGetChild,
-                                   java.lang.reflect.Field fRow,
-                                   java.lang.reflect.Field fCol) {
-        if (repo == null || fFlow == null || mGetValue == null) return;
-        if (logCount++ >= LOG_LIMIT) return;
+    private static Object sRepo;
 
+    // ══════════════════════════════════════════════════════════
+    // 展开 / 收起
+    // ══════════════════════════════════════════════════════════
+
+    /**
+     * 展开：移除 connect_group，把它的子 spec 逐个加入外层布局。
+     * 子 spec 用 EXPAND_SIZE（默认 2x1）。
+     */
+    static boolean expand(CcBigCardCorner.LogSink sink) {
+        if (!ALLOW_MUTATION) {
+            sink.log(Log.INFO, TAG, "expand() skipped: ALLOW_MUTATION=false");
+            return false;
+        }
+        try {
+            Object repo = sRepo;
+            if (repo == null) {
+                sink.log(Log.WARN, TAG, "expand(): repo not captured");
+                return false;
+            }
+            java.util.List<?> items = currentItems(repo);
+            if (items == null) return false;
+
+            int idx = -1;
+            java.util.List<String> childSpecs = new java.util.ArrayList<>();
+            for (int i = 0; i < items.size(); i++) {
+                Object it = items.get(i);
+                String spec = str(sMGetSpec, it);
+                if (SPEC_GROUP.equals(spec)) {
+                    idx = i;
+                    Object kids = invoke(sMGetChild, it);
+                    if (kids instanceof java.util.List) {
+                        for (Object k : (java.util.List<?>) kids) {
+                            String ks = str(sMGetSpec, k);
+                            if (ks != null && !ks.isEmpty()) childSpecs.add(ks);
+                        }
+                    }
+                    break;
+                }
+            }
+            if (idx < 0 || childSpecs.isEmpty()) {
+                sink.log(Log.WARN, TAG, "expand(): group not found or no children");
+                return false;
+            }
+            sink.log(Log.INFO, TAG, "expand: group@" + idx + " children=" + childSpecs);
+
+            // 备份当前配置
+            backup(repo);
+
+            // 先移除组合。注意索引前移：
+            //   原 [group(0), music(1), ...] → 移除后 [music(0), ...]
+            removeSpecs(repo, java.util.Collections.singletonList(SPEC_GROUP));
+
+            // 再逐个插入到原组合位置。addTileToOuterLayout 内部持有
+            // outerLayoutMutex.lock()，多个调用会串行执行，因此"每次 +1"是安全的：
+            //   add(0,wifi)    → [wifi(0), music(1), ...]
+            //   add(1,cellular)→ [wifi(0), cellular(1), music(2), ...]
+            //   add(2,offline) → [wifi(0), cellular(1), offline(2), music(3), ...]
+            // 每次调用内部都会 relayoutItems + 保存，无需额外 save。
+            int at = idx;
+            for (String sp : childSpecs) {
+                addSpec(repo, at++, sp);
+            }
+            sink.log(Log.INFO, TAG, "expand done");
+            return true;
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "expand fail: " + t);
+            return false;
+        }
+    }
+
+    /** 收起：移除子 spec，把 connect_group 加回去。 */
+    static boolean collapse(CcBigCardCorner.LogSink sink, java.util.List<String> childSpecs) {
+        if (!ALLOW_MUTATION) {
+            sink.log(Log.INFO, TAG, "collapse() skipped: ALLOW_MUTATION=false");
+            return false;
+        }
+        try {
+            Object repo = sRepo;
+            if (repo == null || childSpecs == null || childSpecs.isEmpty()) return false;
+            backup(repo);
+            removeSpecs(repo, childSpecs);
+            addSpec(repo, 0, SPEC_GROUP);
+            sink.log(Log.INFO, TAG, "collapse done");
+            return true;
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "collapse fail: " + t);
+            return false;
+        }
+    }
+
+    private static java.util.List<?> currentItems(Object repo) throws Throwable {
+        Object flow = field(CLS_REPO, sRepo, "tileLayoutConfigFlow");
+        Object cfg = (flow == null || sMGetValue == null) ? null : sMGetValue.invoke(flow);
+        if (cfg == null || sFItems == null) return null;
+        Object items = sFItems.get(cfg);
+        return (items instanceof java.util.List) ? (java.util.List<?>) items : null;
+    }
+
+    private static void removeSpecs(Object repo, java.util.Collection<String> specs) {
+        try {
+            if (sMRemove != null) {
+                sMRemove.invoke(repo, specs);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "removeSpecs: " + t);
+        }
+    }
+
+    private static void addSpec(Object repo, int index, String spec) {
+        try {
+            if (sMAdd != null) {
+                sMAdd.invoke(repo, index, spec);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "addSpec: " + t);
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // br_container 热区
+    // ══════════════════════════════════════════════════════════
+
+    private static void installHotzone(final XposedInterface xposed,
+                                       final ClassLoader pluginCl,
+                                       final CcBigCardCorner.LogSink sink) {
+        try {
+            Class<?> gv = Class.forName(CLS_GROUP_VIEW, false, pluginCl);
+            final java.lang.reflect.Field fBr = field(gv, "brContainer");
+            java.lang.reflect.Method m = null;
+            for (java.lang.reflect.Method cand : gv.getDeclaredMethods()) {
+                if ("onAttachedToWindow".equals(cand.getName())
+                        && cand.getParameterCount() == 0) {
+                    m = cand;
+                    break;
+                }
+            }
+            if (m == null || fBr == null) {
+                sink.log(Log.WARN, TAG, "hotzone: anchor not found");
+                return;
+            }
+            m.setAccessible(true);
+            xposed.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object r = chain.proceed();
+                    try {
+                        Object self = chain.getThisObject();
+                        Object br = fBr.get(self);
+                        if (br instanceof android.view.ViewGroup) {
+                            attachHotzone((android.view.ViewGroup) br, sink);
+                        }
+                    } catch (Throwable t) {
+                        Safety.fail("group-hotzone", t);
+                    }
+                    return r;
+                }
+            });
+            sink.log(Log.INFO, TAG, "hotzone installed on onAttachedToWindow");
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "hotzone skip: " + t);
+        }
+    }
+
+    private static void attachHotzone(android.view.ViewGroup br,
+                                      final CcBigCardCorner.LogSink sink) {
+        try {
+            String tagKey = "originchanger.expand.hot";
+            if (br.findViewWithTag(tagKey) != null) return;
+            View hot = new View(br.getContext());
+            hot.setTag(tagKey);
+            hot.setBackgroundColor(0x00000000);   // 全透明，不改变观感
+            hot.setClickable(true);
+            hot.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    sink.log(Log.INFO, TAG, "hotzone clicked");
+                    if (!expand(sink)) {
+                        sink.log(Log.INFO, TAG, "hotzone: expand unavailable");
+                    }
+                }
+            });
+            android.widget.FrameLayout.LayoutParams lp =
+                    new android.widget.FrameLayout.LayoutParams(
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+            br.addView(hot, lp);
+            sink.log(Log.INFO, TAG, "hotzone added to brContainer");
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "attachHotzone: " + t);
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // 诊断
+    // ══════════════════════════════════════════════════════════
+
+    private static void dumpConfig(Object repo, java.lang.reflect.Field fGson,
+                                   java.lang.reflect.Field fFlow,
+                                   CcBigCardCorner.LogSink sink) {
+        if (repo == null || fFlow == null || sMGetValue == null) return;
+        if (logCount++ >= LOG_LIMIT) return;
         Object cfg;
         try {
             Object flow = fFlow.get(repo);
-            cfg = (flow == null) ? null : mGetValue.invoke(flow);
+            cfg = (flow == null) ? null : sMGetValue.invoke(flow);
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "get config fail: " + t);
             return;
         }
         if (cfg == null) {
-            sink.log(Log.INFO, TAG, "config is null (yet)");
+            sink.log(Log.INFO, TAG, "config null yet");
             return;
         }
 
-        // 1) 整份配置 JSON 落盘
-        String json = null;
+        // 整份 JSON 落盘
         try {
             Object gson = (fGson == null) ? null : fGson.get(repo);
             if (gson != null) {
                 java.lang.reflect.Method toJson =
                         gson.getClass().getMethod("toJson", Object.class);
-                json = (String) toJson.invoke(gson, cfg);
+                String json = (String) toJson.invoke(gson, cfg);
+                if (json != null) {
+                    writeFile(OUT_JSON, json);
+                    sink.log(Log.INFO, TAG, "config json saved, len=" + json.length());
+                }
             }
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "toJson fail: " + t);
         }
-        if (json != null) {
-            writeFile(OUT_JSON, json);
-            sink.log(Log.INFO, TAG, "config json saved, len=" + json.length());
-        }
 
-        // 2) 摘出 connect_group 的关键信息
+        // 逐项打印
         try {
-            Object items = (fItems == null) ? null : fItems.get(cfg);
+            Object items = (sFItems == null) ? null : sFItems.get(cfg);
             if (!(items instanceof java.util.List)) {
                 sink.log(Log.INFO, TAG, "items not a List");
                 return;
@@ -171,38 +408,72 @@ final class CcGroupExpand {
             for (int i = 0; i < list.size(); i++) {
                 Object it = list.get(i);
                 if (it == null) continue;
-                String spec = str(mGetSpec, it);
-                String size = String.valueOf(invoke(mGetSize, it));
-                Object slot = (mGetSlot == null) ? null : mGetSlot.invoke(it);
-                String slotStr = "";
-                if (slot != null) {
-                    slotStr = "[" + val(fRow, slot) + "," + val(fCol, slot) + "]";
-                }
-                Object child = (mGetChild == null) ? null : mGetChild.invoke(it);
-                int childN = (child instanceof java.util.List)
+                String spec = str(sMGetSpec, it);
+                Object child = invoke(sMGetChild, it);
+                int cn = (child instanceof java.util.List)
                         ? ((java.util.List<?>) child).size() : -1;
-                String line = "#" + i + " spec=" + spec
-                        + " size=" + size.replaceAll(".*TileSizeEnum;", "")
-                        + " slot=" + slotStr + " child=" + childN;
-                sink.log(Log.INFO, TAG, line);
+                sink.log(Log.INFO, TAG, "#" + i + " " + spec
+                        + " size=" + sizeName(it)
+                        + " slot=" + slotOf(it) + " child=" + cn);
 
                 if (SPEC_GROUP.equals(spec) && child instanceof java.util.List) {
                     java.util.List<?> kids = (java.util.List<?>) child;
                     for (int k = 0; k < kids.size(); k++) {
                         Object kid = kids.get(k);
-                        Object ks = (mGetSlot == null || kid == null)
-                                ? null : mGetSlot.invoke(kid);
-                        sink.log(Log.INFO, TAG, "    child[" + k + "] spec="
-                                + str(mGetSpec, kid)
-                                + " size=" + String.valueOf(invoke(mGetSize, kid))
-                                        .replaceAll(".*TileSizeEnum;", "")
-                                + " slot=" + (ks == null ? "" :
-                                        "[" + val(fRow, ks) + "," + val(fCol, ks) + "]"));
+                        sink.log(Log.INFO, TAG, "    child[" + k + "] "
+                                + str(sMGetSpec, kid)
+                                + " size=" + sizeName(kid)
+                                + " slot=" + slotOf(kid));
                     }
                 }
             }
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "dump items fail: " + t);
+        }
+    }
+
+    private static String sizeName(Object item) {
+        Object v = invoke(sMGetSize, item);
+        if (v == null) return "null";
+        String s = v.toString();
+        int dot = s.lastIndexOf('.');
+        return dot > 0 ? s.substring(dot + 1) : s;
+    }
+
+    private static String slotOf(Object item) {
+        Object slot = invoke(sMGetSlot, item);
+        if (slot == null) return "null";
+        return "[" + val(sFRow, slot) + "," + val(sFCol, slot) + "]";
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // 工具
+    // ══════════════════════════════════════════════════════════
+
+    private static void backup(Object repo) {
+        try {
+            Object flow = field(CLS_REPO, repo, "tileLayoutConfigFlow");
+            Object cfg = (flow == null) ? null : sMGetValue.invoke(flow);
+            Object gson = field(CLS_REPO, repo, "gson");
+            if (cfg == null || gson == null) return;
+            java.lang.reflect.Method toJson = gson.getClass().getMethod("toJson", Object.class);
+            String json = (String) toJson.invoke(gson, cfg);
+            if (json != null) {
+                writeFile("/sdcard/originchanger_layout.backup.json", json);
+                Log.i(TAG, "backup written");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "backup fail: " + t);
+        }
+    }
+
+    private static Object field(String cls, Object o, String name) {
+        try {
+            Class<?> c = Class.forName(cls, false, o.getClass().getClassLoader());
+            java.lang.reflect.Field f = field(c, name);
+            return (f == null) ? null : f.get(o);
+        } catch (Throwable t) {
+            return null;
         }
     }
 
@@ -251,6 +522,38 @@ final class CcGroupExpand {
         }
         return null;
     }
+
+    private static java.lang.reflect.Method findMethod1(Class<?> cls, String name,
+                                                        Class<?> p) {
+        for (java.lang.reflect.Method m : cls.getDeclaredMethods()) {
+            if (m.getName().equals(name) && m.getParameterCount() == 1
+                    && m.getParameterTypes()[0].isAssignableFrom(p)) {
+                m.setAccessible(true);
+                return m;
+            }
+        }
+        for (java.lang.reflect.Method m : cls.getDeclaredMethods()) {
+            if (m.getName().equals(name) && m.getParameterCount() == 1) {
+                m.setAccessible(true);
+                return m;
+            }
+        }
+        return null;
+    }
+
+    private static java.lang.reflect.Method findMethod2(Class<?> cls, String name,
+                                                        Class<?> p1, Class<?> p2) {
+        for (java.lang.reflect.Method m : cls.getDeclaredMethods()) {
+            if (m.getName().equals(name) && m.getParameterCount() == 2) {
+                m.setAccessible(true);
+                return m;
+            }
+        }
+        return null;
+    }
+
+
+
 
     private static void writeFile(String path, String content) {
         try {

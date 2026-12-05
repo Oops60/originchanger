@@ -495,3 +495,91 @@ com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectRelativeLayout
 > 需上机确认：`top_container` 是 `wrap_content`，实际渲染时是否横排了 2 个磁贴
 > （这样 2+1+1=4 个圆才凑得齐 iQOO 15 截图里看到的 4 个圆）。
 > 诊断探针会打印 `childItems` 数量与各自 slot，届时可直接确认。
+
+
+---
+
+## 十、实现代码（已写好并编译）
+
+### CcGroupExpand.java 的能力矩阵
+
+| 开关 | 默认 | 作用 |
+|---|---|---|
+| `ENABLE_DIAG` | **true** | 捕获 repo，导出布局 JSON，打印 connect_group 子项 |
+| `ALLOW_MUTATION` | **false** | 只有 true 才真的改配置 |
+| `ENABLE_HOTZONE` | **false** | 在 br_container 上加透明点击热区 |
+
+### expand() 的最终实现
+
+```java
+static boolean expand(LogSink sink) {
+    if (!ALLOW_MUTATION) return false;            // 默认不执行
+    Object repo = sRepo;
+    List<?> items = currentItems(repo);
+
+    // 1. 找到 connect_group，收集它的 childItems 的 spec
+    int idx = -1; List<String> childSpecs = new ArrayList<>();
+    for (int i = 0; i < items.size(); i++) {
+        if ("connect_group".equals(getSpec(items.get(i)))) {
+            idx = i;
+            for (Object k : getChildItems(items.get(i))) childSpecs.add(getSpec(k));
+            break;
+        }
+    }
+
+    // 2. 备份原始 JSON 到 /sdcard/originchanger_layout.backup.json
+    backup(repo);
+
+    // 3. 移除组合
+    repo.removeSpecsFromOuterLayout(List.of("connect_group"));
+
+    // 4. 逐个插回原位置
+    int at = idx;
+    for (String sp : childSpecs) repo.addTileToOuterLayout(at++, sp);
+}
+```
+
+**索引安全性的证明**（`addTileToOuterLayout` 内部持 `outerLayoutMutex`，串行执行）：
+
+```
+原    [group(0), music(1), volume_group(2), ...]
+移除后 [music(0), volume_group(1), ...]
+add(0,wifi)     → [wifi(0), music(1), ...]
+add(1,cellular) → [wifi(0), cellular(1), music(2), ...]
+add(2,offline)  → [wifi(0), cellular(1), offline(2), music(3), ...]
+```
+
+每次 `addTileToOuterLayout` 内部都会 `access$relayoutItems` + 保存，
+所以不需要额外调 `saveTileLayoutConfig`。
+
+### 反射签名核对（已对 smali 逐一验证）
+
+| 目标 | smali 实际签名 | 状态 |
+|---|---|---|
+| `removeSpecsFromOuterLayout` | `(Ljava/util/Collection;)V` | ✓ 匹配 |
+| `addTileToOuterLayout` | `(ILjava/lang/String;)V` | ✓ 匹配 |
+| `access$relayoutItems` | `static (repo, ArrayList)ArrayList` | 未直接调用（内部已有） |
+| `saveTileLayoutConfig` | `(qs.data.model.TileLayoutConfig, ContinuationImpl)` | **未使用**（见下） |
+
+> `saveTileLayoutConfig` 的入参是**持久化层** `qs.data.model.TileLayoutConfig`，
+> 而运行时是 mvvm 版，跨层需要 Gson 转换。因为 `addTileToOuterLayout`
+> 内部已经保存，代码里**没有**调用它，避免类型错配。
+
+### 收起逻辑
+
+```java
+static boolean collapse(LogSink sink, List<String> childSpecs) {
+    backup(repo);
+    repo.removeSpecsFromOuterLayout(childSpecs);
+    repo.addTileToOuterLayout(0, "connect_group");
+}
+```
+
+### 上机验证顺序（用户醒来后）
+
+1. `adb install -r out\BatteryHollow.apk`（不需要 root）
+2. 重启一次手机 → LSPosed 自动加载
+3. 展开控制中心 → `adb shell cat /sdcard/originchanger_layout.json`
+4. 看 logcat `CcGroupExpand` 打印的 items 与 connect_group 子项
+5. **确认结构后**，把 `ALLOW_MUTATION` / `ENABLE_HOTZONE` 置 true，重新编译部署
+6. 首次点击前先确认 `/sdcard/originchanger_layout.backup.json` 已生成
