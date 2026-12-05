@@ -332,6 +332,9 @@ final class CcGroupExpand {
             // 备份当前配置
             backup(repo);
 
+            // 记录快照：收起时只收这些 spec，避免白名单误伤用户独立放置的磁贴
+            sExpandedFrom = new java.util.ArrayList<>(childSpecs);
+
             // ★ 用一次性同步构造，避免多次异步调用（Dispatchers.IO 顺序不保证）
             if (expandAtomic(repo, idx, childSpecs, sink)) {
                 sink.log(Log.INFO, TAG, "expand done (atomic)");
@@ -588,12 +591,25 @@ final class CcGroupExpand {
             java.util.List<?> items = currentItems(repo);
             if (items == null) return false;
 
+            // 优先使用展开时记录下来的子项快照。
+            // 只靠 CONNECT_SPECS 白名单有误收风险：如果用户故意把 hotspot /
+            // nfc 之类放在组合外当独立磁贴用，白名单会把它们收进组合。
+            // 有快照时只收快照里的那些。
+            final java.util.List<String> wanted =
+                    (sExpandedFrom == null || sExpandedFrom.isEmpty()) ? null : sExpandedFrom;
+            if (wanted != null) {
+                sink.log(Log.INFO, TAG, "collapse: using recorded snapshot " + wanted);
+            }
+
             // 找出当前外层里属于连接类的 spec，并记录最靠前的位置
             java.util.List<String> present = new java.util.ArrayList<>();
             int first = Integer.MAX_VALUE;
             for (int i = 0; i < items.size(); i++) {
                 String sp = specOf(items.get(i));
-                if (sp != null && CONNECT_SPECS.contains(sp)) {
+                boolean hit = (wanted != null)
+                        ? wanted.contains(sp)
+                        : (sp != null && CONNECT_SPECS.contains(sp));
+                if (hit) {
                     present.add(sp);
                     if (i < first) first = i;
                 }
@@ -617,6 +633,7 @@ final class CcGroupExpand {
             // ★ 原子收起（与 expandAtomic 同理，避免 Dispatchers.IO 顺序不确定）
             if (collapseAtomic(repo, at, present, sink)) {
                 sink.log(Log.INFO, TAG, "collapse done (atomic)");
+                sExpandedFrom = null;   // 组合已收回，快照作废
                 return true;
             }
 
@@ -625,6 +642,7 @@ final class CcGroupExpand {
             removeSpecs(repo, present);
             addSpec(repo, at, SPEC_GROUP);
             sink.log(Log.INFO, TAG, "collapse done (fallback)");
+            sExpandedFrom = null;
             return true;
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "collapse fail: " + t);
@@ -988,6 +1006,9 @@ final class CcGroupExpand {
     }
 
     private static android.content.Context sContext;
+
+    /** 展开时记录的子项快照，收起时优先用它，避免白名单误收。 */
+    private static java.util.List<String> sExpandedFrom;
 
     // ══════════════════════════════════════════════════════════
     // 工具
