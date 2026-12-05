@@ -65,13 +65,13 @@ final class CcGroupExpand {
             "com.vivo.systemuiplugin.systemui.qs.repository.MergedQSTileLayoutRepository";
 
     private static final String CLS_ITEM =
-            "com.vivo.systemuiplugin.systemui.vivoqscenter.mvvm.model.TileLayoutItem";
+            "com.vivo.systemuiplugin.systemui.qs.data.model.TileLayoutItem";
 
     private static final String CLS_SLOT =
-            "com.vivo.systemuiplugin.systemui.vivoqscenter.mvvm.model.TileSlot";
+            "com.vivo.systemuiplugin.systemui.qs.data.model.TileSlot";
 
     private static final String CLS_CFG =
-            "com.vivo.systemuiplugin.systemui.vivoqscenter.mvvm.model.TileLayoutConfig";
+            "com.vivo.systemuiplugin.systemui.qs.data.model.TileLayoutConfig";
 
     private static final String CLS_GROUP_VIEW =
             "com.vivo.systemuiplugin.systemui.qs.tileimpl.os7.VivoSuperQSConnectGroupTileViewImpl";
@@ -176,7 +176,7 @@ final class CcGroupExpand {
             sSlotCls = Class.forName(CLS_SLOT, false, pluginCl);
             sCfgCls = Class.forName(CLS_CFG, false, pluginCl);
             sSizeEnumCls = Class.forName(
-                    "com.vivo.systemuiplugin.systemui.vivoqscenter.mvvm.model.TileSizeEnum",
+                    "com.vivo.systemuiplugin.systemui.qs.data.model.TileSizeEnum",
                     false, pluginCl);
 
             final java.lang.reflect.Field fGson = field(repoCls, "gson");
@@ -435,7 +435,8 @@ final class CcGroupExpand {
             if (list.isEmpty()) return false;
 
             // vivo 自己的重排逻辑，4 列网格
-            Object relaid = relayoutMvvm(list);
+            Object relaid = sMRelayout.invoke(null, repo, list);
+            if (!(relaid instanceof java.util.ArrayList)) relaid = list;
 
             Object cfg = sCfgCls.getConstructor(java.util.List.class).newInstance(relaid);
 
@@ -458,35 +459,21 @@ final class CcGroupExpand {
     }
 
     /**
-     * 把 mvvm 版配置持久化。
+     * 持久化配置。
      *
-     * 为什么需要转换：`saveTileLayoutConfig` 收的是**持久化层**
-     * `qs.data.model.TileLayoutConfig`，而运行时用的是 mvvm 版。
-     * 两版结构一致（Config 都只有 items；Item 都有 spec/size/slot；
-     * Slot 都有 row/column；枚举同名），所以用 repo 自带的 Gson
-     * 按字段名转换即可（mvvm 的 transient tileRecord 会被跳过）。
+     * 第 7 轮修正后，`sCfgCls` 已经是 `qs.data.model.TileLayoutConfig`，
+     * 与 `saveTileLayoutConfig` 收的类型一致 —— 不需要跨层 Gson 转换，
+     * 直接调用即可。
+     *
+     * `saveTileLayoutConfig` 内部会：
+     *   filterUnsupportedIot → gson.toJson → Settings.Secure.putString(
+     *   "sysui_qs_tiles_layout", json) → _tileLayoutConfigFlow.setValue(cfg)
+     * 所以它会顺便再 setValue 一次（同一个对象，无害）。
      */
-    private static boolean persistConfig(Object repo, Object mvvmCfg) {
+    private static boolean persistConfig(Object repo, Object cfg) {
         try {
-            // 用 install 时缓存的真实类，避免 repo.getClass() 在某些代理/包装
-            // 场景下不是 MergedQSTileLayoutRepository 本身
-            Class<?> rc = (sRepoCls != null) ? sRepoCls : repo.getClass();
-            java.lang.reflect.Field fGson = field(rc, "gson");
-            if (fGson == null || sMPersistSave == null) return false;
-            Object gsonObj = fGson.get(repo);
-            if (gsonObj == null) return false;
-
-            java.lang.reflect.Method toJson =
-                    gsonObj.getClass().getMethod("toJson", Object.class);
-            String json = (String) toJson.invoke(gsonObj, mvvmCfg);
-            if (json == null) return false;
-
-            java.lang.reflect.Method fromJson =
-                    gsonObj.getClass().getMethod("fromJson", String.class, Class.class);
-            Object persistCfg = fromJson.invoke(gsonObj, json, sPersistCfgCls);
-            if (persistCfg == null) return false;
-
-            sMPersistSave.invoke(repo, persistCfg, null);
+            if (sMPersistSave == null || cfg == null) return false;
+            sMPersistSave.invoke(repo, cfg, null);
             return true;
         } catch (Throwable t) {
             return false;
@@ -546,7 +533,8 @@ final class CcGroupExpand {
             }
             if (!inserted) list.add(0, groupItem);
 
-            Object relaid = relayoutMvvm(list);
+            Object relaid = sMRelayout.invoke(null, repo, list);
+            if (!(relaid instanceof java.util.ArrayList)) relaid = list;
             Object cfg = sCfgCls.getConstructor(java.util.List.class).newInstance(relaid);
 
             Object flow = sFUnderscoreFlow.get(repo);
@@ -565,89 +553,6 @@ final class CcGroupExpand {
         }
     }
 
-    /**
-     * 自己实现 slot 重排（等价于 vivo 的 access$relayoutItems）。
-     *
-     * ── 为什么不用 vivo 的那个 ────────────────────────────────
-     * `MergedQSTileLayoutRepository.access$relayoutItems` 内部对元素做
-     * `check-cast qs.data.model.TileLayoutItem`（**持久化层**），而运行时
-     * `_tileLayoutConfigFlow` 里放的是 **mvvm 层** 的 item。直接把 mvvm
-     * 列表传进去会抛 ClassCastException。
-     *
-     * 而规则本身很简单（已从 smali L347-483 逐行确认）：
-     *   - 网格 4 列
-     *   - SIZE_4x1 / SIZE_4x2 占 4 列
-     *   - 其余（2x1 / 2x2 / 1x1 …）占 2 列
-     *   - col + span > 4 时换行；col 走到 4 也换行
-     *   - TileSlot(row, column)
-     *
-     * 所以这里用反射对 mvvm 的 item 调 copy$default(item, newSlot) 重建，
-     * 保持层内一致。
-     */
-    private static java.util.ArrayList<Object> relayoutMvvm(java.util.List<Object> in) {
-        java.util.ArrayList<Object> out = new java.util.ArrayList<>(in.size());
-        int col = 0;
-        int row = 0;
-        for (Object item : in) {
-            if (item == null) continue;
-            int span = spanOf(item);
-            if (col + span > GRID_COLS) {
-                row++;
-                col = 0;
-            }
-            try {
-                Object slot = sMCtorSlot.newInstance(
-                        new Object[]{Integer.valueOf(row), Integer.valueOf(col)});
-                Object copied = copyWithSlot(item, slot);
-                out.add(copied != null ? copied : item);
-            } catch (Throwable t) {
-                out.add(item);
-            }
-            col += span;
-            if (col >= GRID_COLS) {
-                row++;
-                col = 0;
-            }
-        }
-        return out;
-    }
-
-    /** 该 item 占几列：4x1 / 4x2 占满 4 列，其余 2 列。 */
-    private static int spanOf(Object item) {
-        String n = sizeName(item);   // 例如 "SIZE_4x2"
-        return ("SIZE_4x1".equals(n) || "SIZE_4x2".equals(n)) ? GRID_COLS : 2;
-    }
-
-    /** 反射调用 Kotlin data class 的 copy(item, slot) 只替换 slot。 */
-    private static Object copyWithSlot(Object item, Object slot) {
-        try {
-            for (java.lang.reflect.Method m : item.getClass().getDeclaredMethods()) {
-                if (!m.getName().startsWith("copy")) continue;
-                Class<?>[] pt = m.getParameterTypes();
-                if (pt.length != 5) continue;               // copy(spec,size,slot,record,child)
-                if ((pt[2] != sSlotCls) || (pt[4] != java.util.List.class)) continue;
-                m.setAccessible(true);
-                return m.invoke(item,
-                        str(sMGetSpec, item),
-                        invoke(sMGetSize, item),
-                        slot,
-                        invoke(sMGetTileRecord, item),
-                        invoke(sMGetChild, item));
-            }
-        } catch (Throwable ignored) {
-        }
-        // 退化：直接用构造器重建
-        try {
-            return sMCtorItem5.newInstance(new Object[]{
-                    str(sMGetSpec, item),
-                    invoke(sMGetSize, item),
-                    slot,
-                    invoke(sMGetTileRecord, item),
-                    invoke(sMGetChild, item)});
-        } catch (Throwable t) {
-            return null;
-        }
-    }
 
     /** 当前是否处于"组合态"（items 里存在 connect_group）。 */
     static boolean isGrouped() {

@@ -1085,3 +1085,88 @@ checkNotNullParameter(p2, "size")    ; size 不能为 null
 
 `TileLayoutConfig(List items)` 同样只有一处 items 非空检查，传 `relayoutMvvm`
 的返回结果即可。
+
+
+---
+
+## 十九、★★★ 更正：flow 装的是 data.model 层，不是 mvvm 层
+
+> 2026-12-06 凌晨第 7 轮。**推翻并更正第十八节的结论。**
+
+### 决定性证据
+
+```smali
+; MergedQSTileLayoutRepository 构造 L164-181
+invoke-virtual {p0}, ->getDefaultLayout()Lcom/.../qs/data/model/TileLayoutConfig;
+invoke-static {v4}, StateFlowKt->MutableStateFlow(Ljava/lang/Object;)
+iput-object v4, p0, ->_tileLayoutConfigFlow:Lkotlinx/coroutines/flow/MutableStateFlow;
+```
+
+```smali
+; loadFromSettings  L1942 / L1950, L2125
+invoke-virtual {p0, p2}, ->parseConfig(Ljava/lang/String;)Lcom/.../qs/data/model/TileLayoutConfig;
+invoke-interface {v0, p2}, MutableStateFlow;->setValue(Ljava/lang/Object;)V
+
+; saveTileLayoutConfig L275
+invoke-interface {v3, p1}, MutableStateFlow;->setValue(Ljava/lang/Object;)V
+```
+
+**四条独立证据全部指向同一个结论：**
+
+| 写入点 | 类型 |
+|---|---|
+| 构造初始化（L164/173） | `qs.data.model.TileLayoutConfig` |
+| `getDefaultLayout()` | `qs.data.model.TileLayoutConfig` |
+| `parseConfig(String)` | `qs.data.model.TileLayoutConfig` |
+| `loadFromSettings` setValue（L1950/2125） | `qs.data.model.TileLayoutConfig` |
+| `saveTileLayoutConfig` setValue（L275） | `qs.data.model.TileLayoutConfig` |
+
+→ **`_tileLayoutConfigFlow` 装的是 `qs.data.model`（持久化层），不是 `vivoqscenter.mvvm.model`。**
+
+### 两个仓库的层是分开的，别混
+
+| 仓库 | 用的模型层 |
+|---|---|
+| `SuperQSTileRepository` | `vivoqscenter.mvvm.model.*`（磁贴内容、连接组子项） |
+| `MergedQSTileLayoutRepository` | `qs.data.model.*`（**布局配置**） |
+
+本模块用的是后者 —— 因为展开/收起改的是**布局配置**。
+所以 `TileLayoutConfig` / `TileLayoutItem` / `TileSlot` / `TileSizeEnum`
+**必须全部用 `qs.data.model.*`**。
+
+### 更正内容
+
+第 6 轮（第十八节）的判断是**错的**：
+当时以为 flow 装 mvvm 层，于是把 vivo 的 `access$relayoutItems` 判定为"跨层会 CCE"，
+自己重写了 `relayoutMvvm` / `spanOf` / `copyWithSlot`。
+
+**实际上 `access$relayoutItems` 用 `qs.data.model` 完全正确**，
+是我传错了元素类型。真正该修的是**类引用**，不是重写算法。
+
+本轮实际操作：
+1. 把四个类名常量从 `vivoqscenter.mvvm.model.*` 改为 `qs.data.model.*`
+2. 删除自写的 `relayoutMvvm` / `spanOf` / `copyWithSlot`（共 83 行）
+3. 恢复直接调用 `access$relayoutItems(repo, list)`
+4. `persistConfig` 不再需要 Gson 跨层转换，改为直接 `saveTileLayoutConfig(cfg, null)`
+
+### 关于 setValue 与 save 的关系（澄清第十七节的担心）
+
+`saveTileLayoutConfig` 内部完整流程：
+
+```
+filterUnsupportedIot(cfg)
+  → gson.toJson(cfg)
+  → SettingsUtils$Secure.putString(ctx, "sysui_qs_tiles_layout", json)   ← 真正落盘
+  → _tileLayoutConfigFlow.setValue(cfg)                                   ← 它自己也 set
+  → removeOuterUsedSpecsFromInnerTiles(cfg, cont)
+```
+
+所以持久化的真相是 **`Settings.Secure` 里的 `sysui_qs_tiles_layout` 键**。
+我们 setValue 一次、save 内部再 setValue 一次（同一对象），无害。
+
+### 教训
+
+第十六节据"两版字段一致"推断可以 Gson 跨层转换 ——
+**推断本身没错，但前提错了**：根本不需要跨层。
+正确的做法是先确认 **flow 里实际装的是哪个类**（看初始化和所有 setValue 点），
+而不是从"我读到的那个类"反推。
