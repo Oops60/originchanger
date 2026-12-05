@@ -97,6 +97,9 @@ final class CcGroupExpand {
     /** 连接组成员存设置时的键名（资源 vivo_super_qs_connect_group_tiles 同名）。 */
     private static final String PREF_CONNECT_TILES = "vivo_super_qs_connect_group_tiles";
 
+    /** 布局持久化用的 Settings.Secure 键（smali L262 实证）。 */
+    private static final String KEY_QS_TILES_LAYOUT = "sysui_qs_tiles_layout";
+
     /**
      * 连接类磁贴白名单（用于收起时识别哪些 spec 属于连接组）。
      *
@@ -164,8 +167,6 @@ final class CcGroupExpand {
     private static java.lang.reflect.Constructor<?> sMCtorSlot;  // TileSlot(row,col)
     private static Object sSize2x1;                              // TileSizeEnum.SIZE_2x1
 
-    private static Class<?> sPersistCfgCls;                      // qs.data.model.TileLayoutConfig
-    private static java.lang.reflect.Method sMPersistSave;       // saveTileLayoutConfig(persistCfg, cont)
 
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final CcBigCardCorner.LogSink sink) {
@@ -247,28 +248,13 @@ final class CcGroupExpand {
             // getDefaultLayout 里**每个磁贴都用 SIZE_2x1**，真实尺寸由 spec 决定，
             // 所以展开/收起一律用 SIZE_2x1 即可。
             sSize2x1 = enumConst(sSizeEnumCls, "SIZE_2x1");
-            // 持久化层：qs.data.model.TileLayoutConfig + saveTileLayoutConfig
-            try {
-                sPersistCfgCls = Class.forName(
-                        "com.vivo.systemuiplugin.systemui.qs.data.model.TileLayoutConfig",
-                        false, pluginCl);
-                for (java.lang.reflect.Method m : repoCls.getDeclaredMethods()) {
-                    if ("saveTileLayoutConfig".equals(m.getName())
-                            && m.getParameterCount() == 2
-                            && m.getParameterTypes()[0] == sPersistCfgCls) {
-                        m.setAccessible(true);
-                        sMPersistSave = m;
-                        break;
-                    }
-                }
-            } catch (Throwable t) {
-                sMPersistSave = null;
-            }
+            // 持久化：直接写 Settings.Secure（saveTileLayoutConfig 是 suspend，传 null 会崩），
+            // 有 Context 就能用；不需要额外的反射件。
 
             sink.log(Log.INFO, TAG, "classes ready; mutation=" + ALLOW_MUTATION
                     + " atomic=" + (sMRelayout != null && sMSetValue != null
                             && sMCtorItem3 != null && sSize2x1 != null)
-                    + " persist=" + (sMPersistSave != null));
+                    + " ctx=" + (currentContext() != null));
 
             if (ENABLE_DIAG) {
                 xposed.hook(repoCls.getDeclaredConstructors()[0])
@@ -460,15 +446,44 @@ final class CcGroupExpand {
      * 与 `saveTileLayoutConfig` 收的类型一致 —— 不需要跨层 Gson 转换，
      * 直接调用即可。
      *
-     * `saveTileLayoutConfig` 内部会：
-     *   filterUnsupportedIot → gson.toJson → Settings.Secure.putString(
-     *   "sysui_qs_tiles_layout", json) → _tileLayoutConfigFlow.setValue(cfg)
-     * 所以它会顺便再 setValue 一次（同一个对象，无害）。
+     * ── 为什么不用 saveTileLayoutConfig ──────────────────────
+     * 它是 **suspend 函数**，第二个参数是
+     * `kotlin.coroutines.jvm.internal.ContinuationImpl`（具体类，不是接口）：
+     *
+     *   saveTileLayoutConfig(cfg, cont):
+     *       Dispatchers.getIO()
+     *       new saveTileLayoutConfig$2(cfg, this, null)
+     *       withContext(io, block, cont)      ← L3341，cont 传 null 必崩
+     *
+     * 传 null 会直接抛异常；而 ContinuationImpl 是类，Proxy 也代理不了。
+     *
+     * 所以这里**自己完成它做的两件实质性的事**（已从 smali L180/262-266 确认）：
+     *   1. json = repo.gson.toJson(cfg)
+     *   2. Settings.Secure.putString(ctx, "sysui_qs_tiles_layout", json)
+     *
+     * 这比硬构造一个 Continuation 简单得多，而且行为等价 ——
+     * 内存态我们在调用方已经 setValue 过了。
      */
     private static boolean persistConfig(Object repo, Object cfg) {
         try {
-            if (sMPersistSave == null || cfg == null) return false;
-            sMPersistSave.invoke(repo, cfg, null);
+            if (repo == null || cfg == null) return false;
+
+            android.content.Context ctx = currentContext();
+            if (ctx == null) return false;
+
+            Class<?> rc = (sRepoCls != null) ? sRepoCls : repo.getClass();
+            java.lang.reflect.Field fGson = field(rc, "gson");
+            if (fGson == null) return false;
+            Object gsonObj = fGson.get(repo);
+            if (gsonObj == null) return false;
+
+            java.lang.reflect.Method toJson =
+                    gsonObj.getClass().getMethod("toJson", Object.class);
+            String json = (String) toJson.invoke(gsonObj, cfg);
+            if (json == null) return false;
+
+            android.provider.Settings.Secure.putString(
+                    ctx.getContentResolver(), KEY_QS_TILES_LAYOUT, json);
             return true;
         } catch (Throwable t) {
             return false;
