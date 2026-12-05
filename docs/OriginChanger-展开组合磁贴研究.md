@@ -1015,3 +1015,73 @@ private static final boolean VISIBLE_BUTTON  = false;   // 先试透明热区（
 | 收起时 child 数量 < 3 | 会主动拒绝（vivo 约束"最少保留3个开关"），日志有提示 |
 | 落盘时机 | `persisted=true` 表示已排队保存；若重启后回退，说明持久化层转换需调整 |
 | 方案 A 按钮观感 | `VISIBLE_BUTTON=true` 后再评估，可能需要调 `CcExpandButton` 的配色比例 |
+
+
+---
+
+## 十八、★★ 修复一个会导致 ClassCastException 的类型错配
+
+> 2026-12-06 凌晨第 6 轮。这是实现里最危险的一个 bug，纯静态审查发现。
+
+### 问题
+
+`MergedQSTileLayoutRepository.access$relayoutItems` 内部对元素做**强制类型转换**：
+
+```smali
+; relayoutItems L398
+check-cast v5, Lcom/vivo/systemuiplugin/systemui/qs/data/model/TileLayoutItem;
+; L402
+iget-object v6, v5, ...->size:Lcom/.../qs/data/model/TileSizeEnum;
+; L444-453
+new-instance v7, .../qs/data/model/TileSlot;
+invoke-virtual {v5, v7}, .../qs/data/model/TileLayoutItem;->copy$default(...)
+```
+
+即它只接受 **`qs.data.model`（持久化层）** 的元素。
+
+而运行时 `_tileLayoutConfigFlow` 里装的是 **`vivoqscenter.mvvm.model`** 的 `TileLayoutConfig` /
+`TileLayoutItem`（见第十五、十六节）。
+
+**把 mvvm 列表传给 `access$relayoutItems` 会在 `check-cast` 处抛
+`ClassCastException`** —— 之前的原子路径正是这么写的，一上机必崩。
+
+### 修复：自己实现 relayoutMvvm（层内一致）
+
+不再跨层调用，改为在 mvvm 层内按 vivo 的规则重排。规则已从 smali
+L347-483 逐行确认：
+
+```java
+private static ArrayList<Object> relayoutMvvm(List<Object> in) {
+    int col = 0, row = 0;
+    for (Object item : in) {
+        int span = spanOf(item);              // SIZE_4x1/4x2 → 4，其余 → 2
+        if (col + span > GRID_COLS) { row++; col = 0; }
+        Object slot = new TileSlot(row, col);
+        out.add(copyWithSlot(item, slot));    // 调 data class 的 copy(...) 只换 slot
+        col += span;
+        if (col >= GRID_COLS) { row++; col = 0; }
+    }
+}
+```
+
+`copyWithSlot` 优先反射调用 Kotlin data class 生成的
+`copy(spec, size, slot, record, childItems)`（按参数类型定位，不硬编码下标）；
+失败则退回 5 参构造器重建，两重保险。
+
+`GRID_COLS = 4`，来源与 `relayoutItems` 里所有 4 值比较一致。
+
+### 顺带验证：构造器的空值安全
+
+`TileLayoutItem` 5 参构造器（mvvm）的 smali 只有**两处** `checkNotNullParameter`：
+
+```smali
+checkNotNullParameter(p1, "spec")    ; spec 不能为 null
+checkNotNullParameter(p2, "size")    ; size 不能为 null
+; slot / tileRecord / childItems 都没有检查
+```
+
+所以我们传 `tileRecord = null`、`childItems = null`（展开子项）或
+`childItems = kids`（收起组合项）**都是合法的**，不会抛 `IllegalArgumentException`。
+
+`TileLayoutConfig(List items)` 同样只有一处 items 非空检查，传 `relayoutMvvm`
+的返回结果即可。

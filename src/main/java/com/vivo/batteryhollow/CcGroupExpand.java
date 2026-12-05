@@ -88,6 +88,13 @@ final class CcGroupExpand {
     private static final int GROUP_MIN_CHILDREN = 3;
 
     /**
+     * 磁贴网格列数。
+     * 来源：MergedQSTileLayoutRepository.relayoutItems 的 smali L410-480 ——
+     * span 与 4 比较、col 到 4 就换行，全部围绕常量 4。
+     */
+    private static final int GRID_COLS = 4;
+
+    /**
      * 连接类磁贴白名单（用于收起时识别哪些 spec 属于连接组）。
      *
      * 来源一：资源 string `vivo_super_qs_connect_group_tiles`
@@ -145,6 +152,7 @@ final class CcGroupExpand {
     private static java.lang.reflect.Field sFItems, sFChild, sFRow, sFCol;
     private static java.lang.reflect.Method sMRemove, sMAdd, sMGetSpec, sMGetSize, sMGetSlot,
             sMGetChild, sMGetValue;
+    private static java.lang.reflect.Method sMGetTileRecord;   // mvvm TileLayoutItem.getTileRecord
 
     // ── 原子展开路径所需 ───────────────────────────────────────
     private static java.lang.reflect.Method sMRelayout;          // access$relayoutItems(static)
@@ -182,6 +190,7 @@ final class CcGroupExpand {
             sMGetSize = findMethod(sItemCls, "getSize");
             sMGetSlot = findMethod(sItemCls, "getSlot");
             sMGetChild = findMethod(sItemCls, "getChildItems");
+            sMGetTileRecord = findMethod(sItemCls, "getTileRecord");
 
             // 变更 API
             //   removeSpecsFromOuterLayout(Collection)V
@@ -426,8 +435,7 @@ final class CcGroupExpand {
             if (list.isEmpty()) return false;
 
             // vivo 自己的重排逻辑，4 列网格
-            Object relaid = sMRelayout.invoke(null, repo, list);
-            if (!(relaid instanceof java.util.ArrayList)) relaid = list;
+            Object relaid = relayoutMvvm(list);
 
             Object cfg = sCfgCls.getConstructor(java.util.List.class).newInstance(relaid);
 
@@ -538,8 +546,7 @@ final class CcGroupExpand {
             }
             if (!inserted) list.add(0, groupItem);
 
-            Object relaid = sMRelayout.invoke(null, repo, list);
-            if (!(relaid instanceof java.util.ArrayList)) relaid = list;
+            Object relaid = relayoutMvvm(list);
             Object cfg = sCfgCls.getConstructor(java.util.List.class).newInstance(relaid);
 
             Object flow = sFUnderscoreFlow.get(repo);
@@ -555,6 +562,90 @@ final class CcGroupExpand {
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "collapseAtomic fail: " + t);
             return false;
+        }
+    }
+
+    /**
+     * 自己实现 slot 重排（等价于 vivo 的 access$relayoutItems）。
+     *
+     * ── 为什么不用 vivo 的那个 ────────────────────────────────
+     * `MergedQSTileLayoutRepository.access$relayoutItems` 内部对元素做
+     * `check-cast qs.data.model.TileLayoutItem`（**持久化层**），而运行时
+     * `_tileLayoutConfigFlow` 里放的是 **mvvm 层** 的 item。直接把 mvvm
+     * 列表传进去会抛 ClassCastException。
+     *
+     * 而规则本身很简单（已从 smali L347-483 逐行确认）：
+     *   - 网格 4 列
+     *   - SIZE_4x1 / SIZE_4x2 占 4 列
+     *   - 其余（2x1 / 2x2 / 1x1 …）占 2 列
+     *   - col + span > 4 时换行；col 走到 4 也换行
+     *   - TileSlot(row, column)
+     *
+     * 所以这里用反射对 mvvm 的 item 调 copy$default(item, newSlot) 重建，
+     * 保持层内一致。
+     */
+    private static java.util.ArrayList<Object> relayoutMvvm(java.util.List<Object> in) {
+        java.util.ArrayList<Object> out = new java.util.ArrayList<>(in.size());
+        int col = 0;
+        int row = 0;
+        for (Object item : in) {
+            if (item == null) continue;
+            int span = spanOf(item);
+            if (col + span > GRID_COLS) {
+                row++;
+                col = 0;
+            }
+            try {
+                Object slot = sMCtorSlot.newInstance(
+                        new Object[]{Integer.valueOf(row), Integer.valueOf(col)});
+                Object copied = copyWithSlot(item, slot);
+                out.add(copied != null ? copied : item);
+            } catch (Throwable t) {
+                out.add(item);
+            }
+            col += span;
+            if (col >= GRID_COLS) {
+                row++;
+                col = 0;
+            }
+        }
+        return out;
+    }
+
+    /** 该 item 占几列：4x1 / 4x2 占满 4 列，其余 2 列。 */
+    private static int spanOf(Object item) {
+        String n = sizeName(item);   // 例如 "SIZE_4x2"
+        return ("SIZE_4x1".equals(n) || "SIZE_4x2".equals(n)) ? GRID_COLS : 2;
+    }
+
+    /** 反射调用 Kotlin data class 的 copy(item, slot) 只替换 slot。 */
+    private static Object copyWithSlot(Object item, Object slot) {
+        try {
+            for (java.lang.reflect.Method m : item.getClass().getDeclaredMethods()) {
+                if (!m.getName().startsWith("copy")) continue;
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length != 5) continue;               // copy(spec,size,slot,record,child)
+                if ((pt[2] != sSlotCls) || (pt[4] != java.util.List.class)) continue;
+                m.setAccessible(true);
+                return m.invoke(item,
+                        str(sMGetSpec, item),
+                        invoke(sMGetSize, item),
+                        slot,
+                        invoke(sMGetTileRecord, item),
+                        invoke(sMGetChild, item));
+            }
+        } catch (Throwable ignored) {
+        }
+        // 退化：直接用构造器重建
+        try {
+            return sMCtorItem5.newInstance(new Object[]{
+                    str(sMGetSpec, item),
+                    invoke(sMGetSize, item),
+                    slot,
+                    invoke(sMGetTileRecord, item),
+                    invoke(sMGetChild, item)});
+        } catch (Throwable t) {
+            return null;
         }
     }
 
