@@ -78,6 +78,11 @@ if ($serial) {
     Write-Host "后续命令请用 -s $serial" -ForegroundColor Cyan
 } else {
     Write-Host "连接失败。检查手机是否在同一 WiFi、WiFi 调试是否开启。" -ForegroundColor Red
-    Write-Host "手动方法: 手机开发者选项里看「无线调试」的 IP:端口，然后 adb connect IP:端口" -ForegroundColor Yellow
+    Write-Host "快速自查:" -ForegroundColor Yellow
+    Write-Host "  1) 手机是否连着 USB？插上再跑本脚本，它会自动开 tcpip 并读出 IP。" -ForegroundColor Yellow
+    Write-Host "  2) adb tcpip 会新建一个监听端口（本机曾为 40669，每次会变）。" -ForegroundColor Yellow
+    Write-Host "     USB 连接时执行: adb shell 'su -c \"netstat -tlnp | grep adbd\"' 看实际端口，" -ForegroundColor Yellow
+    Write-Host "     然后 adb connect 192.168.5.23:<端口>" -ForegroundColor Yellow
+    Write-Host "  3) 手机开发者选项「无线调试」里也能直接看到 IP:端口。" -ForegroundColor Yellow
     exit 1
 }
