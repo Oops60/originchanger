@@ -176,7 +176,7 @@ final class CcGridTuner {
      * 注意 ENABLE_TILE_2X2 即使打开也无效 —— 媒体卡走 QSPanelGridConfig 算式，
      * 不读 SIZE_2x2 的资源值（详见 docs/OriginChanger-布局总控体系.md 第九节）。
      */
-    private static final boolean ENABLE_TILE_1X1 = false;
+    private static final boolean ENABLE_TILE_1X1 = true;
     private static final boolean ENABLE_TILE_2X2 = false;   // 无效，见上
     private static final boolean ENABLE_TILE_1X2 = false;
     private static final boolean ENABLE_TILE_2X1 = true;
