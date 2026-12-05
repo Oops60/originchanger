@@ -81,6 +81,13 @@ final class CcGroupExpand {
     private static final String SPEC_GROUP = "connect_group";
 
     /**
+     * 连接组最少子磁贴数。
+     * 来源：res/values-zh-rCN/strings.xml
+     *       vivo_super_connect_group_tile_min_count_tip = "最少保留3个开关"。
+     */
+    private static final int GROUP_MIN_CHILDREN = 3;
+
+    /**
      * 连接类磁贴白名单（用于收起时识别哪些 spec 属于连接组）。
      *
      * 来源一：资源 string `vivo_super_qs_connect_group_tiles`
@@ -317,6 +324,13 @@ final class CcGroupExpand {
             }
             if (present.isEmpty()) {
                 sink.log(Log.WARN, TAG, "collapse(): no connect specs on outer layout");
+                return false;
+            }
+            // vivo 约束：连接组最少保留 3 个开关
+            // （资源 vivo_super_connect_group_tile_min_count_tip = "最少保留3个开关"）
+            if (present.size() < GROUP_MIN_CHILDREN) {
+                sink.log(Log.WARN, TAG, "collapse(): only " + present.size()
+                        + " connect specs, vivo requires >= " + GROUP_MIN_CHILDREN);
                 return false;
             }
             int at = (first == Integer.MAX_VALUE) ? 0 : first;
