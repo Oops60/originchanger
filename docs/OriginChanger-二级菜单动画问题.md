@@ -132,3 +132,90 @@ interpolator = PathInterpolator(0.25f, 0.1f, 0.25f, 1.0f)
 3. 直接 hook `seekbar_container` 的 `layout()`，看动画期间的矩形变化
 
 注意：hook `View` 级别方法会非常吵，必须用类名过滤，只记录滑条相关对象。
+
+
+---
+
+## 2026-12-05 深夜：静态研究突破 —— 动画起点的完整链路
+
+> 这一节是纯静态分析（apktool smali）的成果，未经实机 hook 验证。
+> 之后「继续静态研究，研究好了再上实机」。
+
+### 动画参数的唯一来源：DetailAnimData
+
+`BaseDetailLayout` 把所有动画起止参数写进 `DetailAnimData`（L5471-5520）：
+
+```java
+animData.setCardWidthStart(mFromWidth);     // 起始宽度
+animData.setCardWidthEnd(mWidth);           // 结束宽度
+animData.setCardHeightStart(mFromHeight);
+animData.setCardHeightEnd(mHeight);
+animData.setCardRadiusStart(mTileRadius);
+animData.setCardRadiusEnd(mDetailRadius);
+```
+
+所以只要让 `mFromWidth` 等于改后的滑条宽度，动画起点就对了。
+
+### mFromWidth 的来源
+
+`BaseDetailLayout` L1446 / L4960：
+
+```java
+mFromWidth = getFromWidth();
+```
+
+`getFromWidth()`（`VivoQsTransitionLayout` L1074-1123）：
+
+```java
+if (mFrom instanceof VivoQSTileView && !mIsPanelTile) {
+    return ((VivoQSTileView) mFrom).getViewWidth();  // = View.getWidth()
+}
+return mFrom.getMeasuredWidth();
+```
+
+### mFrom 是什么
+
+`VivoQSDetail.handleShowingDetail(QSTile, QSTileView)` L1415 → 通过
+`VivoQSDetail$$ExternalSyntheticLambda0` post → 调用完整版
+`handleShowingDetail(DetailAdapter, View view, ..., QSTileView)` L1191：
+
+```java
+setFrom(p2);   // p2 = 传入的 View = QSTileView（用户点击的那个 tile）
+```
+
+**结论：`mFrom` 就是被点击的 tile 的 `QSTileView`，`getFromWidth()` 返回它的实时 `getWidth()`。**
+
+这条链路是**动态**的，理论上会跟随我改的宽度（62.3dp = 249px）。
+
+### 用户澄清的实质（最重要）
+
+> 「滑条和动画滑条切换跳变时就是收缩的效果；如果不改滑条宽度，这个就正常。
+>  但我需要滑条宽度，所以我需要你弄好动画。」
+
+即：原生 56dp 时，动画起点（getFromWidth = 56dp）与静态滑条一致，无跳变。
+改成 62.3dp 后，若动画起点仍取 56dp，就出现「先收缩到 56dp 再放大」。
+
+### 尚未解决的矛盾
+
+静态分析显示 `getFromWidth()` 应该返回实时宽度（249px），与改后一致。
+但逐帧测量（720 宽录像）显示动画第一帧宽度约 87px（静止 126px，比例 0.69）。
+
+两种可能：
+1. **测量假象**：动画期间滑条半透明淡出，亮度阈值只捕捉到中间较亮区域，
+   87px 不是真实宽度。需要用 alpha 无关的边界检测重测。
+2. **时机问题**：`getWidth()` 在 `post(Runnable)` 执行时仍是旧值/0，
+   需要确认 `handleShowingDetail` 的执行时布局是否已完成。
+
+### 下一步（上实机前的安全方案）
+
+严禁再用全局 View method hook 或触摸事件 hook（会封锁桌面手势，见事故记录）。
+
+候选安全切入点（按优先级）：
+1. hook `VivoQSDetail.handleShowingDetail(DetailAdapter, View, ..., QSTileView)`
+   —— 精确方法、非全局，打印 p2 的 getWidth()，确认起点。
+2. hook `VivoQsTransitionLayout.getFromWidth()` —— 这次确保用对 ClassLoader
+   （它在 smali_classes3，之前用错 CL 导致零触发）。
+3. hook `BaseDetailLayout` 里 `mFromWidth` 的赋值点附近，直接看数值。
+
+注意：之前 `getFromWidth` 零触发极可能是 ClassLoader 用错了——
+`VivoQsTransitionLayout` 在 `smali_classes3`，与 `smali` 不在同一个 CL。
