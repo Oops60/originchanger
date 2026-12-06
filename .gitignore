@@ -4,6 +4,12 @@ out/
 *.apk
 *.idsig
 
+# Gradle（缓存与本地状态，不入库）
+.gradle/
+app/build/
+local.properties
+*.hprof
+
 # 备份 / 日志 / 临时
 backups/
 *.log
