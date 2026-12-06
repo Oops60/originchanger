@@ -5,27 +5,31 @@
 
 ---
 
-## 1. 直接抄这三行
+## 1. 直接抄这三行（✅ 当前已验证可用）
 
 ```bash
-# ① 先确认设备在线（端口每次都变，连不上就扫）
+# ① 先确认设备在线。USB 最稳，无线端口每次都变（连不上就扫）
 adb devices
+# 确认连对： iQOO 15 → getprop ro.product.model = V2505A
 
-# ② 拿 root（唯一正确方式）
-adb shell "sh /data/local/tmp/ksu-root.sh 'id'"
+# ② 拿 root（唯一可靠方式；自动定位 ksud，不依赖 su/模块）
+adb -s 10AFA72R0F0039J shell "sh /data/local/tmp/ksu-root.sh 'id'"
 #    → uid=0(root) gid=0(root) context=u:r:ksu:s0
 
 # ③ 执行任意 root 命令（把命令塞进单引号里）
-adb shell "sh /data/local/tmp/ksu-root.sh 'ls -la /data/adb'"
+adb -s 10AFA72R0F0039J shell "sh /data/local/tmp/ksu-root.sh 'ls -la /data/adb'"
 ```
 
 **PowerShell 里也一样**，注意内层用单引号、外层用双引号：
 
 ```powershell
-$d = "192.168.5.23:44209"
+$d = "10AFA72R0F0039J"
 adb -s $d shell "sh /data/local/tmp/ksu-root.sh 'cat /data/adb/lspd/config/modules_config.db > /sdcard/mc.db'"
 adb -s $d pull /sdcard/mc.db .\mc.db
 ```
+
+> 无线 adb 端口每次重开都变（见过 5555 / 33469 / 34123 / 35025 / 44209），
+> 连不上时按第 5 节扫端口。**USB `10AFA72R0F0039J` 优先级最高。**
 
 ---
 
@@ -67,18 +71,24 @@ temporary-root — Best-effort userspace temporary root leases (not kernel-enfor
 
 ---
 
-## 3. 如果 `su` 确实非用不可
+## 3. 关于 `su`：当前会话已失效，别依赖它
 
-跑一次安装脚本，之后 `su -c "..."` 就能用了（内部转成 ksud debug su）：
+`su-temp-root` 模块确实**已安装**（`/data/adb/modules/su-temp-root/`），
+但其 shim 链路**在当前会话里是断的**：
 
 ```bash
-adb push tools/su /data/local/tmp/su
-adb push tools/install-su.sh /data/local/tmp/install-su.sh
-adb shell "sh /data/local/tmp/ksu-root.sh 'sh /data/local/tmp/install-su.sh'"
-adb shell "export PATH=/data/local/tmp:\$PATH; su -c id"
+# 实测（2026-12-06）→ 失败：
+ENV=/data/local/tmp/.mkshrc sh -ic 'su -c id'
+# /data/local/tmp/su[57]: head: inaccessible or not found
+# /data/local/tmp/su[57]: sed: inaccessible or not found
+# su: 找不到 ksud。临时 root 未生效，或 SukiSU Nova 未安装。
 ```
 
-> 重启后要重跑。这只影响 adb shell 会话，不写系统分区。
+原因：`/data/local/tmp/su`（模块 shim）依赖 `head`/`sed` 在 PATH 里，
+而 adb shell 会话里没有；它也定位不到 ksud。
+**这不是授权/SELinux/TEE 问题**，是 shim 的依赖没就绪。
+
+**要 `su` 就用回 `ksu-root.sh`（它不依赖 PATH、自己定位 ksud），别修 shim。**
 
 ---
 

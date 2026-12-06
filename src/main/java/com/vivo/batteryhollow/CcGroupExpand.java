@@ -122,7 +122,7 @@ final class CcGroupExpand {
     private static final boolean INSTALL_ENABLED = true;
     private static final boolean ALLOW_MUTATION = false;
 
-    private static final boolean ENABLE_DIAG = true;
+    private static final boolean ENABLE_DIAG = false;
 
     /**
      * 长按菜单识别探针（只记录，不改行为）。
@@ -133,6 +133,31 @@ final class CcGroupExpand {
 
     /** 在 br_container 上加展开热区 */
     private static final boolean ENABLE_HOTZONE = false;
+
+    /**
+     * QS 面板顶部结构探测器（只读）。
+     *
+     * 用户要「仿 iOS，把设置和编辑两个按钮放到顶部左右两边」。
+     * 动手画之前必须先摸清下拉面板的层级和顶部现状 —— 见 QsTopBarProbe。
+     */
+    private static final boolean ENABLE_TOP_BAR_PROBE = false;
+
+    /**
+     * 仿 iOS：设置 / 编辑 两个按钮摆到 QS 顶部左右两边（见 QsTopBarStyler）。
+     */
+    private static final boolean ENABLE_TOP_BAR_STYLE = true;
+
+    /**
+     * 隐私/服务提示（「相机 正在使用」）定位：移到状态栏上方并水平居中。
+     *
+     * 走 hook 路线（PrivacyChipStyler）：vivo 的 VivoAnimationLinearLayout
+     * 在 onLayout 里把子 View 硬编码到 x=0，并用属性动画每帧覆盖 translation，
+     * 所以改属性无效，必须 hook 方法。
+     */
+    // 隐私提示定位已改由 QsTopBarStyler 的运行时方案实现（OnPreDraw 闭环校正），
+    // 这条 hook 路径加载不到 VivoAnimationLinearLayout（privacy-class-notfound），
+    // 保留开关但关闭，避免每次启动都做无效的 hook 尝试。
+    private static final boolean ENABLE_PRIVACY_CHIP_POS = false;
 
     /**
      * 在右下格里画 HC 风格的 4 小图标（CcMiniCluster，走 setBackground，
@@ -284,9 +309,17 @@ final class CcGroupExpand {
             // 诊断（视图树 dump）和热区共用同一个锚点：连接组 View 的
             // onAttachedToWindow。所以这里必须无条件装 view hook —— 只装
             // repo 构造 hook 是白装：repo 在模块 install 之前就构造好了。
-            if (ENABLE_DIAG || ENABLE_HOTZONE || ENABLE_MINI_CLUSTER) {
+            if (ENABLE_DIAG || ENABLE_HOTZONE || ENABLE_MINI_CLUSTER
+                    || ENABLE_TOP_BAR_PROBE) {
                 sXposedRef = xposed;
                 installViewHook(xposed, pluginCl, sink);
+            }
+
+            // 隐私/服务提示定位：必须 hook 在**类方法**上（onLayout / applyToView），
+            // 而不是等视图出现后再改属性 —— 那两处是 vivo 硬编码 x=0 并每帧用
+            // 属性动画覆盖 translation 的地方，见 PrivacyChipStyler 类头注释。
+            if (ENABLE_PRIVACY_CHIP_POS) {
+                PrivacyChipStyler.install(xposed, pluginCl, sink);
             }
 
             // repo 构造 hook 只用于拿 repo 对象本身（expand/collapse 需要它）。
@@ -324,6 +357,10 @@ final class CcGroupExpand {
     /** 落盘诊断标记：install 走到哪一步（logcat 抓不到时用）。 */
     static void debugMarkStatic(String step) {
         debugMark(step);
+    }
+
+    static void writeFileStatic(String path, String content) {
+        writeFile(path, content);
     }
 
     private static void debugMark(String step) {
@@ -782,7 +819,8 @@ final class CcGroupExpand {
                             // ⚠ onAttachedToWindow 时还没 inflate / measure，
                             //   子 View 数是 0、尺寸全是 0。真正的 dump 必须
                             //   推迟到 layout 之后，见 scheduleDump()。
-                            if (ENABLE_DIAG || ENABLE_HOTZONE) {
+                            if (ENABLE_DIAG || ENABLE_HOTZONE || ENABLE_MINI_CLUSTER
+                                    || ENABLE_TOP_BAR_PROBE) {
                                 scheduleDump(self, fBr, sink);
                             }
                         }
@@ -1046,29 +1084,46 @@ final class CcGroupExpand {
     }
 
     /**
-     * 在右下格里画 4 个小图标（HC miniCluster 样式）。
+     * 在右下格里画 4 个小图标（iOS 连接卡 / HC miniCluster 样式）。
      *
-     * 用 Drawable 而不是 View：Drawable 不参与测量/布局，不会重演
-     * 上次 addView 把飞行模式格挤错位的事故。
+     * 三件事：
+     *   1. 把 br_container 自己的子 View（飞行模式那格）设成 INVISIBLE ——
+     *      否则它的图标和半透明圆底会从 4 个小圆之间透出来（2026-12-06 实证）。
+     *      INVISIBLE 不参与绘制但**仍然参与布局**，所以不会挤动任何坐标。
+     *   2. 把 4 个小圆**直接画成本格的背景**：br.setBackground(new CcMiniCluster())。
+     *      之前不敢这么干，是因为飞行格会画自己的不透明圆把背景盖住；现在格内容
+     *      已隐藏，没人盖它了。而且走背景这条路，位置和尺寸由宿主决定，几何上
+     *      不可能偏 —— 不用兄弟 View，就彻底避开了 1×1、重测没跑、越校越远的
+     *      所有坑。
+     *   3. 挂 refreshLabel(QSTile$State) hook，从 State.value 读真实开关态。
      *
-     * 同时挂一个绘制探针：记录「br_container 的 dispatchDraw 跑了几次、
-     * 它的子 View 各自 dispatchDraw 了几次」。这是判断飞行模式到底由谁
-     * 画出来的唯一硬证据（子 View 是空的 FrameLayout，但格子里明显有
-     * 图标和「关闭」文字 —— 说明有东西在别处画）。
+     * 背景与子 View 隐藏都由 hideCellContent 里的 layout listener 复查兜底，
+     * vivo 刷新重建也打不回来。
      */
     private static void installMiniCluster(android.view.ViewGroup br,
+                                           Object groupView,
                                            final CcBigCardCorner.LogSink sink) {
         try {
             if (sMiniApplied) return;
             sMiniApplied = true;
-            final CcMiniCluster cluster = new CcMiniCluster();
-            br.setBackground(cluster);
-            sMini = cluster;
-            br.invalidate();
+            sMini = new CcMiniCluster();
+            hideCellContent(br, sMini);
+            applyStatesFromGroup(groupView, sink);
+            try {
+                // ⚠ 必须用连接组 View 的 ClassLoader（插件 loader）。
+                //   br 是 android.widget.FrameLayout，它的 loader 是 boot，
+                //   拿不到插件类 —— 上一版就是这么失败的（state-hook-no-class）。
+                ClassLoader cl = groupView.getClass().getClassLoader();
+                Class<?> itemCls = Class.forName(
+                        "com.vivo.systemuiplugin.systemui.qs.tileimpl.os7.VivoSuperQSGroupItemTileViewImpl",
+                        false, cl);
+                installStateHook(sXposedRef, itemCls, sink);
+            } catch (Throwable t) {
+                debugMark("state-hook-no-class");
+            }
             sink.log(Log.INFO, TAG, "mini cluster applied to " + br.getWidth()
                     + "x" + br.getHeight());
             debugMark("mini-applied");
-            installDrawProbe(br, sink);
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "installMiniCluster: " + t);
             debugMark("mini-fail");
@@ -1077,6 +1132,248 @@ final class CcGroupExpand {
 
     private static CcMiniCluster sMini;
     private static boolean sMiniApplied;
+
+    /**
+     * 隐藏 br_container 里的飞行模式那格，并把 4 个小圆画成本格背景。
+     *
+     * 子 View 设 INVISIBLE（保留布局、只是不画），背景设为自绘 mini cluster。
+     * 每次 layout 都复查：vivo 刷新时可能重建子 View 或重设背景，这里一律打回。
+     */
+    private static void hideCellContent(final android.view.ViewGroup br,
+                                        final CcMiniCluster cluster) {
+        try {
+            for (int i = 0; i < br.getChildCount(); i++) {
+                br.getChildAt(i).setVisibility(View.INVISIBLE);
+            }
+            if (br.getBackground() != cluster) {
+                br.setBackground(cluster);
+            }
+            debugMark("mini-cell-hidden-" + br.getChildCount());
+            // 之后每次布局都复查一次（刷新会重建/重置可见性或背景）
+            br.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                public void onLayoutChange(View v, int l, int t, int r, int b,
+                                           int ol, int ot, int or, int ob) {
+                    for (int i = 0; i < br.getChildCount(); i++) {
+                        android.view.View c = br.getChildAt(i);
+                        if (c.getVisibility() == View.VISIBLE) {
+                            c.setVisibility(View.INVISIBLE);
+                            debugMark("mini-cell-rehidden");
+                        }
+                    }
+                    if (br.getBackground() != cluster) {
+                        br.setBackground(cluster);
+                        debugMark("mini-bg-reapplied");
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            debugMark("mini-hide-fail");
+        }
+    }
+
+    /**
+     * 从连接组里找出 wifi / bluetooth / cellular / hotspot 子磁贴，
+     * 读出真实开关态并映射到 4 个小圆上。
+     *
+     * ⚠ 不要用 isActivated()：2026-12-06 实证，wifi / 蓝牙明明是开的，
+     *   四个 tile view 的 activated 全是 false。真正可靠的状态在
+     *   `refreshLabel(QSTile$State)` 的 State.value 字段里，所以这里
+     *   两件事一起做：先按 contentDescription 兜一个初值，再挂
+     *   refreshLabel hook，等 vivo 下一次刷新时校正。
+     */
+    private static void applyStatesFromGroup(Object groupView,
+                                             CcBigCardCorner.LogSink sink) {
+        if (!(groupView instanceof android.view.View)) return;
+        StringBuilder sb = new StringBuilder("groupTiles:\n");
+        java.util.Map<String, android.view.View> byTag = new java.util.HashMap<>();
+        collectByTag((android.view.View) groupView, byTag, 0);
+
+        for (java.util.Map.Entry<String, android.view.View> e : byTag.entrySet()) {
+            android.view.View v = e.getValue();
+            String cd = v.getContentDescription() == null
+                    ? "" : v.getContentDescription().toString();
+            sb.append("  tag=").append(e.getKey())
+              .append(" vis=").append(v.getVisibility())
+              .append(" cd=").append(cd)
+              .append('\n');
+            Boolean st = guessOn(cd);
+            if (st != null) setIfPresent(byTag, e.getKey(), st.booleanValue());
+        }
+        writeFile("/sdcard/mini_state.txt", sb.toString());
+        debugMark("mini-state-" + byTag.size());
+    }
+
+    /** contentDescription 里带「关闭 / off」就是关，带「开启 / on」就是开。 */
+    private static Boolean guessOn(String cd) {
+        if (cd == null || cd.isEmpty()) return null;
+        String s = cd.toLowerCase();
+        if (cd.contains("关闭") || s.contains("off")) return Boolean.FALSE;
+        if (cd.contains("开启") || cd.contains("已开") || s.contains("on")) return Boolean.TRUE;
+        return null;
+    }
+
+    private static void setIfPresent(java.util.Map<String, android.view.View> byTag,
+                                     String tag, boolean on) {
+        CcMiniCluster.Slot slot = slotOf(tag);
+        if (slot != null && sMini != null) sMini.setState(slot, on);
+    }
+
+    private static CcMiniCluster.Slot slotOf(String tag) {
+        if (tag == null) return null;
+        switch (tag) {
+            case "wifi":        return CcMiniCluster.Slot.WIFI;
+            case "bluetooth":   return CcMiniCluster.Slot.BLUETOOTH;
+            case "cellular":
+            case "data_switch": return CcMiniCluster.Slot.CELLULAR;
+            case "hotspot":     return CcMiniCluster.Slot.HOTSPOT;
+            default:            return null;
+        }
+    }
+
+    /**
+     * 挂 refreshLabel(QSTile$State) hook，从 State.value 读真实开关态。
+     *
+     * 为什么是这个方法：`VivoSuperQSGroupItemTileViewImpl` 没有
+     * onStateChanged / refreshState（dexdump 实证，2026-12-06），
+     * 唯一带 State 参数的方法就是 refreshLabel。
+     */
+    private static void installStateHook(final XposedInterface xposed,
+                                         final Class<?> itemCls,
+                                         final CcBigCardCorner.LogSink sink) {
+        if (sStateHookInstalled) return;
+        sStateHookInstalled = true;
+        try {
+            java.lang.reflect.Method target = null;
+            for (java.lang.reflect.Method m : itemCls.getDeclaredMethods()) {
+                if (!"refreshLabel".equals(m.getName()) || m.getParameterCount() != 1) continue;
+                String p = m.getParameterTypes()[0].getName();
+                if (p.endsWith("QSTile$State") || p.endsWith("QSTile.State")) {
+                    target = m;
+                    break;
+                }
+            }
+            if (target == null) {
+                debugMark("state-hook-no-method");
+                return;
+            }
+                        // ⚠ 不要用 target.getParameterTypes()[0] 反射：它是编译期声明的参数类型
+            //   （接口 QSTile$State），getSuperclass() 为 null，永远找不到 value 字段
+            //   （state-hook-value-false，2026-12-06 实证）。必须用运行时实际类
+            //   BooleanState（父类 AdapterState 里有 boolean value）。
+            //   这里先按声明类型存一个"找得到就用"，hook 里再按运行时类重找。
+            final java.lang.reflect.Field fValueDecl = fieldOf(
+                    target.getParameterTypes()[0], "value");
+            debugMark("state-hook-value-" + (fValueDecl != null));
+            target.setAccessible(true);
+            xposed.hook(target).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object r = chain.proceed();
+                    try {
+                        Object self = chain.getThisObject();
+                        Object st = chain.getArg(0);
+                        if (st == null) return r;
+                        java.lang.reflect.Field fValue = fValueDecl;
+                        if (fValue == null) {
+                            // 运行时实际类（BooleanState/AdapterState）里找 value
+                            fValue = fieldOf(st.getClass(), "value");
+                            if (fValue == null) {
+                                dumpStateFieldsOnce(st);
+                                return r;
+                            }
+                        }
+                        if (self instanceof android.view.View) {
+                            Object tag = ((android.view.View) self).getTag();
+                            if (tag instanceof String) {
+                                Object val = fValue.get(st);
+                                boolean on = Boolean.TRUE.equals(val);
+                                CcMiniCluster.Slot slot = slotOf((String) tag);
+                                if (slot != null && sMini != null) sMini.setState(slot, on);
+                            }
+                        }
+                    } catch (Throwable t) {
+                        Safety.fail("mini-state", t);
+                    }
+                    return r;
+                }
+            });
+            debugMark("state-hook-installed");
+            sink.log(Log.INFO, TAG, "state hook installed via refreshLabel");
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "state hook skip: " + t);
+            debugMark("state-hook-skip");
+        }
+    }
+
+    private static boolean sStateHookInstalled;
+    private static boolean sStateDumped;
+
+    /**
+     * 把 State 对象沿继承链的所有字段 dump 出来一次。
+     *
+     * 用途：`value` 字段不存在时（state-hook-value-false），先看清楚
+     * 真正表示开关态的字段到底叫什么 —— 不靠猜，靠证据。
+     */
+    private static void dumpStateFieldsOnce(Object st) {
+        if (sStateDumped) return;
+        sStateDumped = true;
+        try {
+            StringBuilder sb = new StringBuilder();
+            sb.append("state class=").append(st.getClass().getName()).append('\n');
+            for (Class<?> c = st.getClass(); c != null; c = c.getSuperclass()) {
+                sb.append("--- ").append(c.getName()).append(" ---\n");
+                for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                    try {
+                        f.setAccessible(true);
+                        Object v = f.get(st);
+                        sb.append("  ").append(f.getType().getSimpleName())
+                          .append(' ').append(f.getName()).append(" = ").append(v)
+                          .append('\n');
+                    } catch (Throwable ignored) {
+                        sb.append("  ").append(f.getName()).append(" = <err>\n");
+                    }
+                }
+            }
+            writeFile("/sdcard/mini_statedump.txt", sb.toString());
+            debugMark("state-fields-dumped");
+        } catch (Throwable t) {
+            debugMark("state-dump-fail");
+        }
+    }
+
+    private static java.lang.reflect.Field fieldOf(Class<?> cls, String name) {
+        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    /** 按 tag 收集连接组内的子磁贴（tag 就是 spec，实证 offline 那格 tag=offline）。 */
+    private static void collectByTag(android.view.View v,
+                                     java.util.Map<String, android.view.View> out,
+                                     int depth) {
+        if (v == null || depth > 12) return;
+        Object tag = v.getTag();
+        if (tag instanceof String) {
+            String s = (String) tag;
+            if (("wifi".equals(s) || "bluetooth".equals(s) || "cellular".equals(s)
+                    || "hotspot".equals(s) || "offline".equals(s) || "data_switch".equals(s))
+                    && !out.containsKey(s)) {
+                out.put(s, v);
+            }
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                collectByTag(g.getChildAt(i), out, depth + 1);
+            }
+        }
+    }
 
     private static final android.util.SparseIntArray sDrawCount =
             new android.util.SparseIntArray();
@@ -1179,8 +1476,14 @@ final class CcGroupExpand {
                     if (ENABLE_DIAG) {
                         dumpViewTree(g, sink);
                     }
+                    if (ENABLE_TOP_BAR_PROBE && groupView instanceof android.view.View) {
+                        QsTopBarProbe.probe((android.view.View) groupView);
+                    }
+                    if (ENABLE_TOP_BAR_STYLE && groupView instanceof android.view.View) {
+                        QsTopBarStyler.apply((android.view.View) groupView);
+                    }
                     if (ENABLE_MINI_CLUSTER) {
-                        installMiniCluster(g, sink);
+                        installMiniCluster(g, groupView, sink);
                     }
                     if (ENABLE_HOTZONE) {
                         attachHotzone(g, sink);
@@ -1722,3 +2025,5 @@ final class CcGroupExpand {
         }
     }
 }
+
+
