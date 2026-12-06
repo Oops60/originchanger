@@ -1,0 +1,108 @@
+#!/system/bin/sh
+# ============================================================
+#  /system/bin/su  —— 临时 root 下的 su 兼容层（KernelSU 模块提供）
+#
+#  WHY：
+#    iQOO 15 是临时 root（realcred + ksud late-load）。
+#    SukiSU Nova 提供的 /system/bin/su 是 userspace lease 假节点：
+#        stat 有、open 无、execve → EACCES
+#    任何 agent / 脚本沿用 `su -c "..."` 都会失败，
+#    且报错和授权、SELinux、TEE 全都无关（logcat 无 avc denied）。
+#
+#  HOW：
+#    把 su 的参数翻译成 ksud 的 `debug su`（真正的 root shell，u:r:ksu:s0），
+#    用 stdin 管道喂命令（debug su 不支持 -c）。
+#
+#  支持：
+#      su -c "id"          第一个参数是命令
+#      su 0 -c "id"        忽略 uid
+#      su -mm -c "id"      忽略挂载命名空间参数
+#      su -c 'a && b'      整条命令交给 sh 执行
+#      su                  交互式（读 stdin）
+#      echo ls | su        管道
+#
+#  退出码：透传被执行的命令的退出码（尽量）。
+# ============================================================
+
+# ---- 定位 ksud：Nova 把它随机命名成 lib*.so，放在自己 APK 的 lib 目录 ----
+find_ksud() {
+    apk=$(pm path com.sukisu.nova 2>/dev/null | head -1 | sed 's/^package://')
+    if [ -n "$apk" ]; then
+        base=$(dirname "$apk")
+        for cand in "$base/lib/arm64" "$base/lib/arm64-v8a" "$base/lib"; do
+            for f in "$cand"/lib*.so; do
+                [ -f "$f" ] || continue
+                # 先按大小筛：ksud 约 6.8MB，同目录其它 .so 都远小于 1MB。
+                # 少了这层筛选会执行到非 ksud 的 so，输出 Illegal instruction 噪音。
+                sz=$(stat -c %s "$f" 2>/dev/null || echo 0)
+                [ "$sz" -gt 1000000 ] 2>/dev/null || continue
+                if "$f" --version 2>/dev/null | grep -q "^ksud"; then
+                    echo "$f"; return 0
+                fi
+            done
+        done
+    fi
+    # 兜底：已知路径模式（重装后随机名会变，但大小不变）
+    for f in /data/app/*/com.sukisu.nova-*/lib/arm64/lib*.so; do
+        [ -f "$f" ] || continue
+        sz=$(stat -c %s "$f" 2>/dev/null || echo 0)
+        [ "$sz" -gt 1000000 ] 2>/dev/null || continue
+        if "$f" --version 2>/dev/null | grep -q "^ksud"; then
+            echo "$f"; return 0
+        fi
+    done
+    return 1
+}
+
+KS=$(find_ksud)
+if [ -z "$KS" ]; then
+    echo "su: 找不到 ksud。" >&2
+    echo "    临时 root 未生效（重启后需重新提权），或 SukiSU Nova 未安装。" >&2
+    echo "    提权方式见 docs/AGENT-如何用root.md" >&2
+    exit 1
+fi
+
+# ---- 解析参数 ----
+CMD=""
+HAVE_C=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -c|--command)
+            shift
+            CMD="$1"
+            HAVE_C=1
+            shift
+            break
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -s|--shell)
+            shift; shift 2>/dev/null
+            ;;
+        -u|-g|-G|-p)
+            shift; shift 2>/dev/null
+            ;;
+        -*)
+            shift
+            ;;
+        *)
+            # 纯数字视为 uid，丢弃
+            case "$1" in
+                *[!0-9]*) break ;;
+                *) shift ;;
+            esac
+            ;;
+    esac
+done
+
+if [ "$HAVE_C" -eq 1 ]; then
+    # 剩余参数拼到命令后面（su -c "cmd" arg1 arg2 的语义）
+    if [ $# -gt 0 ]; then
+        CMD="$CMD $*"
+    fi
+    printf '%s\n' "$CMD" | "$KS" debug su
+else
+    exec "$KS" debug su
+fi

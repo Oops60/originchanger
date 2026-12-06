@@ -135,6 +135,15 @@ final class CcGroupExpand {
     private static final boolean ENABLE_HOTZONE = false;
 
     /**
+     * 在右下格里画 HC 风格的 4 小图标（CcMiniCluster，走 setBackground，
+     * 不参与布局，不会重演 addView 事故）。
+     *
+     * 首轮上机只验证「画得出来、不破坏布局」，因此同时挂绘制探针，
+     * 用来确认飞行模式那格到底由谁绘制（见 installDrawProbe）。
+     */
+    private static final boolean ENABLE_MINI_CLUSTER = true;
+
+    /**
      * 入口样式：
      *   false = 方案B，全透明热区，完全保留现有观感
      *   true  = 方案A，在右下格盖一个可见的圆形展开按钮（CcExpandButton）
@@ -275,7 +284,8 @@ final class CcGroupExpand {
             // 诊断（视图树 dump）和热区共用同一个锚点：连接组 View 的
             // onAttachedToWindow。所以这里必须无条件装 view hook —— 只装
             // repo 构造 hook 是白装：repo 在模块 install 之前就构造好了。
-            if (ENABLE_DIAG || ENABLE_HOTZONE) {
+            if (ENABLE_DIAG || ENABLE_HOTZONE || ENABLE_MINI_CLUSTER) {
+                sXposedRef = xposed;
                 installViewHook(xposed, pluginCl, sink);
             }
 
@@ -312,6 +322,10 @@ final class CcGroupExpand {
     }
 
     /** 落盘诊断标记：install 走到哪一步（logcat 抓不到时用）。 */
+    static void debugMarkStatic(String step) {
+        debugMark(step);
+    }
+
     private static void debugMark(String step) {
         try {
             String dir = "/data/user_de/0/com.android.systemui/batteryhollow";
@@ -844,16 +858,24 @@ final class CcGroupExpand {
     /** 给「带自定义长按监听、且属于连接卡」的 View 包一层记录。 */
     private static void armLongPressWatch(final android.view.View v, Object listener,
                                           final CcBigCardCorner.LogSink sink) {
-        if (listener == null) return;
+        if (listener == null) {
+            // 实际走的是「View 自己实现 onLongClickListener()」这条路
+            // （2026-12-06 实证：长按不会调用 setOnLongClickListener）。
+            armLongPressWatch(v, Boolean.TRUE, sink);
+            return;
+        }
         if (!sArmed.add(v)) return;
         String self = v.getClass().getName();
+        debugMark("lp-candidate-" + self.substring(self.lastIndexOf('.') + 1)
+                + "-" + (listener.getClass() == Boolean.class ? "override" : "listener"));
         if (!(self.contains("SuperQSConnectGroup") || self.contains("Wifi")
                 || self.contains("Bluetooth") || self.contains("Offline")
                 || self.contains("Cellular") || self.contains("Airplane"))) {
             return;
         }
         final android.view.View.OnLongClickListener orig =
-                (android.view.View.OnLongClickListener) listener;
+                (listener.getClass() == Boolean.class) ? null
+                        : (android.view.View.OnLongClickListener) listener;
         v.setOnLongClickListener(new android.view.View.OnLongClickListener() {
             public boolean onLongClick(final android.view.View view) {
                 debugMark("lp-before-" + safeName(view));
@@ -862,7 +884,11 @@ final class CcGroupExpand {
                 collectWindowViews(before);
                 final boolean[] result = new boolean[1];
                 try {
-                    result[0] = orig.onLongClick(view);
+                    // 没有 setOnLongClickListener 时，原实现是 View 子类自己
+                    // 重写的 onLongClickListener()。该方法不在 SDK 里（hidden），
+                    // 只能按约定名反射到具体子类上再调。
+                    result[0] = (orig != null) ? orig.onLongClick(view)
+                            : callOnLongClick(view);
                 } catch (Throwable t) {
                     debugMark("lp-orig-throw-" + t.getClass().getSimpleName());
                 }
@@ -894,8 +920,25 @@ final class CcGroupExpand {
         debugMark("lp-armed");
     }
 
-    private static String safeName(android.view.View v) {
-        int id = v.getId();
+    /** 走 hidden API：View.onLongClickListener()（无参、返回 boolean）。 */
+    private static boolean callOnLongClick(android.view.View v) {
+        for (Class<?> c = v.getClass(); c != null; c = c.getSuperclass()) {
+            try {
+                java.lang.reflect.Method m = c.getDeclaredMethod("onLongClickListener");
+                m.setAccessible(true);
+                Object r = m.invoke(v);
+                return Boolean.TRUE.equals(r);
+            } catch (java.lang.NoSuchMethodException ignored) {
+                // 继续往父类找
+            } catch (Throwable t) {
+                debugMark("lp-hidden-call-fail-" + t.getClass().getSimpleName());
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static String safeName(android.view.View v) {        int id = v.getId();
         if (id == 0) return v.getClass().getSimpleName();
         try {
             return v.getResources().getResourceName(id);
@@ -988,6 +1031,7 @@ final class CcGroupExpand {
     }
 
     private static void writeProbe(String content, CcBigCardCorner.LogSink sink) {
+        writeFile("/sdcard/longpress.probe.txt", content);   // sdcard 更好拉取
         try {
             String dir = "/data/user_de/0/com.android.systemui/batteryhollow";
             new java.io.File(dir).mkdirs();
@@ -999,6 +1043,113 @@ final class CcGroupExpand {
         } catch (Throwable t) {
             debugMark("lp-probe-write-fail");
         }
+    }
+
+    /**
+     * 在右下格里画 4 个小图标（HC miniCluster 样式）。
+     *
+     * 用 Drawable 而不是 View：Drawable 不参与测量/布局，不会重演
+     * 上次 addView 把飞行模式格挤错位的事故。
+     *
+     * 同时挂一个绘制探针：记录「br_container 的 dispatchDraw 跑了几次、
+     * 它的子 View 各自 dispatchDraw 了几次」。这是判断飞行模式到底由谁
+     * 画出来的唯一硬证据（子 View 是空的 FrameLayout，但格子里明显有
+     * 图标和「关闭」文字 —— 说明有东西在别处画）。
+     */
+    private static void installMiniCluster(android.view.ViewGroup br,
+                                           final CcBigCardCorner.LogSink sink) {
+        try {
+            if (sMiniApplied) return;
+            sMiniApplied = true;
+            final CcMiniCluster cluster = new CcMiniCluster();
+            br.setBackground(cluster);
+            sMini = cluster;
+            br.invalidate();
+            sink.log(Log.INFO, TAG, "mini cluster applied to " + br.getWidth()
+                    + "x" + br.getHeight());
+            debugMark("mini-applied");
+            installDrawProbe(br, sink);
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "installMiniCluster: " + t);
+            debugMark("mini-fail");
+        }
+    }
+
+    private static CcMiniCluster sMini;
+    private static boolean sMiniApplied;
+
+    private static final android.util.SparseIntArray sDrawCount =
+            new android.util.SparseIntArray();
+
+    /** 对 br_container 及其子 View 挂 dispatchDraw 计数（不改返回值）。 */
+    private static void installDrawProbe(final android.view.ViewGroup br,
+                                         final CcBigCardCorner.LogSink sink) {
+        if (sDrawProbeInstalled) return;
+        sDrawProbeInstalled = true;
+        try {
+            final Class<?> vg = Class.forName("android.view.ViewGroup");
+            java.lang.reflect.Method m = vg.getDeclaredMethod(
+                    "dispatchDraw", android.graphics.Canvas.class);
+            m.setAccessible(true);
+            sXposedRef.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        Object self = chain.getThisObject();
+                        if (self == br || chain.getThisObject().getClass()
+                                .getName().contains("GroupItemTileView")) {
+                            sDrawCount.put(System.identityHashCode(self),
+                                    sDrawCount.get(System.identityHashCode(self)) + 1);
+                            if (sDrawCount.get(System.identityHashCode(self)) == 30) {
+                                writeDrawReport(br, self);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return chain.proceed();
+                }
+            });
+            sink.log(Log.INFO, TAG, "draw probe installed");
+            debugMark("draw-probe-installed");
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "draw probe skip: " + t);
+            debugMark("draw-probe-skip");
+        }
+    }
+
+    private static boolean sDrawProbeInstalled;
+    private static XposedInterface sXposedRef;
+
+    private static void writeDrawReport(android.view.ViewGroup br, Object self) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("br=").append(br.getClass().getName())
+          .append(" ").append(br.getWidth()).append("x").append(br.getHeight())
+          .append(" draws=").append(sDrawCount.get(System.identityHashCode(br)))
+          .append('\n');
+        sb.append("brChildren=").append(br.getChildCount()).append('\n');
+        for (int i = 0; i < br.getChildCount(); i++) {
+            android.view.View c = br.getChildAt(i);
+            sb.append("  child[").append(i).append("] ").append(c.getClass().getName())
+              .append(" id=").append(Integer.toHexString(c.getId()))
+              .append(" vis=").append(c.getVisibility())
+              .append(" ").append(c.getWidth()).append("x").append(c.getHeight())
+              .append(" draws=").append(sDrawCount.get(System.identityHashCode(c)))
+              .append('\n');
+            if (c instanceof android.view.ViewGroup) {
+                android.view.ViewGroup g = (android.view.ViewGroup) c;
+                sb.append("    children=").append(g.getChildCount()).append('\n');
+                for (int j = 0; j < g.getChildCount(); j++) {
+                    android.view.View cc = g.getChildAt(j);
+                    sb.append("      ").append(cc.getClass().getName())
+                      .append(" id=").append(Integer.toHexString(cc.getId()))
+                      .append(" ").append(cc.getWidth()).append("x").append(cc.getHeight())
+                      .append(" draws=").append(sDrawCount.get(System.identityHashCode(cc)))
+                      .append('\n');
+                }
+            }
+        }
+        writeFile("/sdcard/drawprobe.txt", sb.toString());
+        debugMark("draw-probe-written");
     }
 
     /**
@@ -1027,6 +1178,9 @@ final class CcGroupExpand {
                     }
                     if (ENABLE_DIAG) {
                         dumpViewTree(g, sink);
+                    }
+                    if (ENABLE_MINI_CLUSTER) {
+                        installMiniCluster(g, sink);
                     }
                     if (ENABLE_HOTZONE) {
                         attachHotzone(g, sink);

@@ -29,6 +29,10 @@ find_ksud() {
         for cand in "$base/lib/arm64" "$base/lib/arm64-v8a" "$base/lib"; do
             for f in "$cand"/lib*.so; do
                 [ -f "$f" ] || continue
+                # 先按大小筛：ksud 是 6.8MB，其它 .so 都远小于 1MB。
+                # 不筛会执行到非 ksud 的 so，报 Illegal instruction 噪音。
+                sz=$(stat -c %s "$f" 2>/dev/null || echo 0)
+                [ "$sz" -gt 1000000 ] || continue
                 if "$f" --version 2>/dev/null | grep -q "^ksud"; then
                     echo "$f"; return 0
                 fi

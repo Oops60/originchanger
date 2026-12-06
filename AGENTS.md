@@ -10,32 +10,47 @@
 目标设备 **iQOO 15（V2505A / PD2505，Android 17 / SDK 37）**，
 root 由用户用 realcred + SukiSU Nova 的 `ksud late-load` 注入，**重启即失效**。
 
-### 拿 root 的唯一正确方式
+### 拿 root 的方式（两种，都能用）
+
+**方式一：`su`（已装兼容层，直接可用）**
+
+```bash
+adb shell "ENV=/data/local/tmp/.mkshrc sh -ic 'su -c id'"
+# → uid=0(root) gid=0(root) context=u:r:ksu:s0
+```
+
+已装 KernelSU 模块 `su-temp-root`（`/data/adb/modules/su-temp-root/`），
+把 `su -c CMD` 翻译成 `ksud debug su`。
+**当前会话**必须带 `ENV=... sh -ic`（`.mkshrc` 往 PATH 里加 `/data/local/tmp`）；
+**模块 overlay 生效后**（重启过一次）可以直接 `adb shell "su -c 'id'"`。
+
+> 系统自带的 `/system/bin/su` 是 SukiSU Nova 的 userspace lease 假节点
+> （`stat` 有、`open` 无、`execve` → EACCES），**不要直接调用它**。
+> 装的模块会把它盖掉。
+
+**方式二：`ksu-root.sh`（不依赖 PATH，最稳）**
 
 ```bash
 adb shell "sh /data/local/tmp/ksu-root.sh 'id'"
-# → uid=0(root) gid=0(root) context=u:r:ksu:s0
-
 adb shell "sh /data/local/tmp/ksu-root.sh 'ls -la /data/adb'"
 ```
 
 **把命令塞进单引号。** PowerShell 里外层双引号、内层单引号。
 
-### 不要用 `su`
+> 设备用 **USB** 时优先级最高（`10AFA72R0F0039J`），比无线稳。
+> `adb -s 10AFA72R0F0039J shell "..."`
 
-```bash
-adb shell "su -c id"   # ✗ Permission denied
-```
+### 关于 `su` 的真相（别再走弯路）
 
-临时 root 下 `/system/bin/su` 是 SukiSU Nova 的 **userspace lease 假节点**
-（`stat` 有、`open` 无、`execve` → EACCES）。**与 SELinux / TEE 无关**——
+临时 root 下 `su` 失败**与 SELinux / TEE / 授权都无关**——
 logcat 里没有任何 su 相关的 `avc: denied`。
 
-不要再走这些弯路：查 SELinux、怀疑 TEE、重装 KernelSU、`chmod 6755`、
-`mount -o rw,remount`、`chcon`、换管理器——**那些全是永久 root 的做法，在这里无效。**
+**不要**再尝试：查 SELinux、怀疑 TEE、重装/切换 KernelSU 管理器、
+`chmod 6755`、`mount -o rw,remount /system`（`/system` 走 overlayfs，根本没挂载）、
+`chcon`。**全是永久 root 的做法，在这里无效。**
 
-详细说明见 `docs/AGENT-如何用root.md`。
-若某个脚本确实依赖 `su -c`，可跑 `tools/install-su.sh` 装一个兼容层。
+原理与手工排查过程见 `docs/AGENT-如何用root.md`。
+重装模块：`powershell -File tools\install-su-module.ps1`
 
 ---
 

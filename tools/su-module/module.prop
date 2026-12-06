@@ -1,0 +1,6 @@
+id=su-temp-root
+name=TempRoot su Shim
+version=1.0
+versionCode=1
+author=OriginChanger
+description=临时 root 环境下的 su 兼容层。把 `su -c CMD` 翻译成 `ksud debug su`（stdin 管道）。仅在该设备（iQOO 15 临时 root）有意义。
