@@ -99,7 +99,28 @@ if ($pathLine -match 'package:(.+)') {
 }
 
 # ---- 可选：重启 SystemUI 让新 dex 生效 ----
+# 硬防护：连续 pkill SystemUI 是 LSPosed 进安全模式的直接原因（已经踩过一次，
+# 所有模块全停、只能重启 zygote 才能恢复）。这里记录上次重启时间，间隔不足就拒绝。
+$MIN_RESTART_INTERVAL_SEC = 90
+$stampFile = Join-Path $PSScriptRoot ".last_systemui_restart"
 if ($Restart) {
+    $since = $null
+    if (Test-Path $stampFile) {
+        try {
+            $since = [datetime]::Parse((Get-Content $stampFile -Raw).Trim())
+        } catch { }
+    }
+    if ($since) {
+        $elapsed = ((Get-Date) - $since).TotalSeconds
+        if ($elapsed -lt $MIN_RESTART_INTERVAL_SEC) {
+            $wait = [int]($MIN_RESTART_INTERVAL_SEC - $elapsed)
+            throw ("拒绝重启：距上次 SystemUI 重启仅 {0:N0} 秒，" -f $elapsed) +
+                  "LSPosed 会把连续重启判定为崩溃循环并进入安全模式（所有模块全停）。" +
+                  "请等 $wait 秒后再试，或去掉 -Restart 只安装。"
+        }
+    }
+    Set-Content $stampFile (Get-Date).ToString("o")
+
     Write-Host "=== 4) 重启 SystemUI ==="
     Invoke-Root "pkill -f com.android.systemui"
     Start-Sleep -Seconds 8

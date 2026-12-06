@@ -115,6 +115,8 @@ final class CcGroupExpand {
                     "airplane", "location"));
 
     /** ★ 总开关：true 才真的改配置。首次上机请先保持 false 看诊断数据 */
+    /** 总开关：false 时 install 直接返回，不装任何 hook、不碰任何 View */
+    private static final boolean INSTALL_ENABLED = false;
     private static final boolean ALLOW_MUTATION = false;
 
     private static final boolean ENABLE_DIAG = true;
@@ -165,10 +167,15 @@ final class CcGroupExpand {
 
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final CcBigCardCorner.LogSink sink) {
-        if (xposed == null || pluginCl == null) return;
+        debugMark("install-entry");
+        if (xposed == null || pluginCl == null) {
+            debugMark("install-null-args");
+            return;
+        }
         try {
             Class<?> repoCls = Class.forName(CLS_REPO, false, pluginCl);
             sRepoCls = repoCls;
+            debugMark("repo-class-ok");
             sItemCls = Class.forName(CLS_ITEM, false, pluginCl);
             sSlotCls = Class.forName(CLS_SLOT, false, pluginCl);
             sCfgCls = Class.forName(CLS_CFG, false, pluginCl);
@@ -274,8 +281,23 @@ final class CcGroupExpand {
             }
 
             sink.log(Log.INFO, TAG, "probe installed");
+            debugMark("install-ok");
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "skip: " + t);
+            debugMark("install-fail-" + t.getClass().getSimpleName());
+        }
+    }
+
+    /** 落盘诊断标记：install 走到哪一步（logcat 抓不到时用）。 */
+    private static void debugMark(String step) {
+        try {
+            String dir = "/data/user_de/0/com.android.systemui/batteryhollow";
+            new java.io.File(dir).mkdirs();
+            java.io.FileWriter fw = new java.io.FileWriter(
+                    dir + "/groupexpand." + step + ".mark", false);
+            fw.write(String.valueOf(System.currentTimeMillis()));
+            fw.close();
+        } catch (Throwable ignored) {
         }
     }
 
@@ -684,21 +706,28 @@ final class CcGroupExpand {
     private static void installHotzone(final XposedInterface xposed,
                                        final ClassLoader pluginCl,
                                        final CcBigCardCorner.LogSink sink) {
+        debugMark("hotzone-install-enter");
         try {
             Class<?> gv = Class.forName(CLS_GROUP_VIEW, false, pluginCl);
+            debugMark("hotzone-class-forname-ok");
             final java.lang.reflect.Field fBr = field(gv, "brContainer");
+            debugMark("hotzone-field-done-" + (fBr != null));
             java.lang.reflect.Method m = null;
-            for (java.lang.reflect.Method cand : gv.getDeclaredMethods()) {
-                if ("onAttachedToWindow".equals(cand.getName())
-                        && cand.getParameterCount() == 0) {
-                    m = cand;
-                    break;
+            for (Class<?> c = gv; c != null && m == null; c = c.getSuperclass()) {
+                for (java.lang.reflect.Method cand : c.getDeclaredMethods()) {
+                    if ("onAttachedToWindow".equals(cand.getName())
+                            && cand.getParameterCount() == 0) {
+                        m = cand;
+                        break;
+                    }
                 }
             }
             if (m == null || fBr == null) {
                 sink.log(Log.WARN, TAG, "hotzone: anchor not found");
+                debugMark("hotzone-no-anchor-m" + (m != null) + "-f" + (fBr != null) + "-v2");
                 return;
             }
+            m.setAccessible(true);
             m.setAccessible(true);
             xposed.hook(m).intercept(new XposedInterface.Hooker() {
                 @Override
@@ -707,6 +736,7 @@ final class CcGroupExpand {
                     try {
                         Object self = chain.getThisObject();
                         Object br = fBr.get(self);
+                        debugMark("hotzone-onattach-fired");
                         if (br instanceof android.view.ViewGroup) {
                             attachHotzone((android.view.ViewGroup) br, sink);
                         }
@@ -717,33 +747,31 @@ final class CcGroupExpand {
                 }
             });
             sink.log(Log.INFO, TAG, "hotzone installed on onAttachedToWindow");
+            debugMark("hotzone-hook-installed");
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "hotzone skip: " + t);
         }
     }
 
+    /**
+     * 给 br_container（组合内右下格，当前是飞行模式）挂展开入口。
+     *
+     * **绝对不要往 br_container 里 addView** —— 那是 FrameLayout，
+     * 加一个 MATCH_PARENT 的透明 View 会改变测量基准，
+     * 把原本用 gravity/layout_* 定位的子 View（飞行模式）挤错位。
+     * 正确做法：把 br_container 自己设成可点击。
+     */
     private static void attachHotzone(android.view.ViewGroup br,
                                       final CcBigCardCorner.LogSink sink) {
         try {
             String tagKey = "originchanger.expand.hot";
-            if (br.findViewWithTag(tagKey) != null) return;
+            if (tagKey.equals(br.getTag())) return;   // 已挂过
+            br.setTag(tagKey);
 
-            final View clickable;
-            if (VISIBLE_BUTTON) {
-                CcExpandButton btn = new CcExpandButton(br.getContext());
-                btn.setTag(tagKey);
-                clickable = btn;
-            } else {
-                View hot = new View(br.getContext());
-                hot.setTag(tagKey);
-                hot.setBackgroundColor(0x00000000);   // 全透明，不改变观感
-                clickable = hot;
-            }
-            clickable.setClickable(true);
-            clickable.setOnClickListener(new View.OnClickListener() {
+            br.setClickable(true);
+            br.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
                     // ── 方案 B：浮层 ───────────────────────────
-                    // 不改任何系统配置，只把组合内的磁贴铺开显示。
                     if (USE_OVERLAY_MODE) {
                         if (CcGroupOverlay.isShowing()) {
                             sink.log(Log.INFO, TAG, "overlay: dismiss");
@@ -751,39 +779,30 @@ final class CcGroupExpand {
                         } else {
                             java.util.List<String> specs = readConnectChildSpecs(sink);
                             sink.log(Log.INFO, TAG, "overlay: show " + specs);
-                            // anchor 用连接组卡片本身，浮层挂到它的宿主上
-                            android.view.ViewGroup hostAnc = br;
-                            CcGroupOverlay.show(hostAnc, specs, sink);
+                            CcGroupOverlay.show(br, specs, sink);
                         }
                         return;
                     }
 
                     // ── 方案 A：真正重排磁贴 ───────────────────
-                    // 状态感知：组合态 → 展开；已展开 → 收起
                     boolean grouped = isGrouped();
                     sink.log(Log.INFO, TAG, "hotzone clicked, grouped=" + grouped);
+                    debugMark("clicked");
                     boolean ok = grouped ? expand(sink) : collapseToGroup(sink);
-                    if (v instanceof CcExpandButton) {
-                        ((CcExpandButton) v).setExpanded(!grouped);
-                    }
                     if (!ok) {
                         sink.log(Log.INFO, TAG, "hotzone: toggle unavailable");
                     }
                 }
             });
-
-            // 尺寸：可见按钮与子磁贴同尺寸；透明热区撑满 br_container
-            android.widget.FrameLayout.LayoutParams lp;
-            if (VISIBLE_BUTTON) {
-                int side = childItemSizePx(br);
-                lp = new android.widget.FrameLayout.LayoutParams(side, side);
-            } else {
-                lp = new android.widget.FrameLayout.LayoutParams(
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT);
-            }
-            br.addView(clickable, lp);
-            sink.log(Log.INFO, TAG, "hotzone added, visible=" + VISIBLE_BUTTON);
+            // 长按也给同一入口（用户要求点按和长按都能展开）
+            br.setOnLongClickListener(new View.OnLongClickListener() {
+                public boolean onLongClick(View v) {
+                    v.performClick();
+                    return true;
+                }
+            });
+            sink.log(Log.INFO, TAG, "hotzone attached on br_container (no view added)");
+            debugMark("hotzone-attached");
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "attachHotzone: " + t);
         }
