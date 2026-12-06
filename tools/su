@@ -1,0 +1,90 @@
+#!/system/bin/sh
+# ============================================================
+#  /data/local/tmp/su  —— 临时 root 下的 su 兼容层
+#
+#  背景：iQOO 15 是临时 root（realcred + ksud late-load）。
+#  /system/bin/su 是 SukiSU Nova 的 userspace lease 假节点：
+#      stat 有、open 无、execve → EACCES
+#  任何 agent / 脚本沿用 `su -c "..."` 都会失败。
+#
+#  本脚本把 `su` 的调用翻译成 ksud 的 `debug su`（真正的 root shell）。
+#
+#  用法（和真 su 一致）：
+#      su -c "id"            → uid=0(root) context=u:r:ksu:s0
+#      su -c '命令'
+#      su                    → 交互式 root shell
+#      su 0 -c "命令"        → 忽略 uid 参数
+#      su -mm -c "命令"      → 忽略挂载命名空间参数
+#
+#  安装（一次即可，重启后需重装）：
+#      adb shell "sh /data/local/tmp/ksu-root.sh 'cp /data/local/tmp/su /system/bin/su 2>/dev/null || cp /data/local/tmp/su /data/local/tmp/su; chmod 755 /data/local/tmp/su'"
+#      # 推荐加进 PATH 的方式见 install-su.sh
+# ============================================================
+
+# ---- 定位 ksud（Nova 随机命名成 lib*.so）----
+find_ksud() {
+    apk=$(pm path com.sukisu.nova 2>/dev/null | head -1 | sed 's/^package://')
+    if [ -n "$apk" ]; then
+        base=$(dirname "$apk")
+        for cand in "$base/lib/arm64" "$base/lib/arm64-v8a" "$base/lib"; do
+            for f in "$cand"/lib*.so; do
+                [ -f "$f" ] || continue
+                if "$f" --version 2>/dev/null | grep -q "^ksud"; then
+                    echo "$f"; return 0
+                fi
+            done
+        done
+    fi
+    return 1
+}
+
+KS=$(find_ksud)
+if [ -z "$KS" ]; then
+    echo "su: 找不到 ksud（SukiSU Nova 未安装？临时 root 已失效？）" >&2
+    exit 1
+fi
+
+# ---- 解析参数：跳过 -c 之前的 flag 与可选 uid ----
+CMD=""
+HAVE_C=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -c|--command)
+            shift
+            CMD="$1"
+            HAVE_C=1
+            shift
+            break
+            ;;
+        -|--login|-l|--shell)
+            shift
+            ;;
+        -s|--shell)
+            shift; shift
+            ;;
+        -mm|--mount-master|-m|-p|-g|-G|-u)
+            shift; shift 2>/dev/null
+            ;;
+        -*)
+            # 未知 flag，忽略其值（如果有）
+            case "$1" in
+                -u|-g|-G|-p) shift 2 ;;
+                *) shift ;;
+            esac
+            ;;
+        *)
+            # 纯数字视为 uid，跳过
+            case "$1" in
+                ''|*[!0-9]*) break ;;
+                *) shift ;;
+            esac
+            ;;
+    esac
+done
+
+if [ "$HAVE_C" -eq 1 ]; then
+    printf '%s\n' "$CMD" | "$KS" debug su
+else
+    # 无 -c：把 stdin 全部喂进去（支持管道）
+    exec "$KS" debug su
+fi

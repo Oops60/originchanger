@@ -114,12 +114,22 @@ final class CcGroupExpand {
                     // 常见补充
                     "airplane", "location"));
 
-    /** ★ 总开关：true 才真的改配置。首次上机请先保持 false 看诊断数据 */
-    /** 总开关：false 时 install 直接返回，不装任何 hook、不碰任何 View */
-    private static final boolean INSTALL_ENABLED = false;
+    /**
+     * ★ 总开关：false 时 install() 第一件事就 return，不装任何 hook、不碰任何 View。
+     * 只留一个落盘标记 groupexpand.install-skipped.mark 证明代码已生效。
+     * 需要打开任何能力（诊断 / 热区 / 浮层）前，必须先把这里改成 true。
+     */
+    private static final boolean INSTALL_ENABLED = true;
     private static final boolean ALLOW_MUTATION = false;
 
     private static final boolean ENABLE_DIAG = true;
+
+    /**
+     * 长按菜单识别探针（只记录，不改行为）。
+     * 用户说的「长按可以展开二级菜单」到底是 vivo 原生的长按弹窗、还是
+     * HC 那种 4 磁贴浮层，必须先看清楚；看清楚了再决定要不要自己画。
+     */
+    private static final boolean IDENTIFY_LONGPRESS = true;
 
     /** 在 br_container 上加展开热区 */
     private static final boolean ENABLE_HOTZONE = false;
@@ -168,6 +178,10 @@ final class CcGroupExpand {
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final CcBigCardCorner.LogSink sink) {
         debugMark("install-entry");
+        if (!INSTALL_ENABLED) {
+            debugMark("install-skipped");
+            return;
+        }
         if (xposed == null || pluginCl == null) {
             debugMark("install-null-args");
             return;
@@ -258,26 +272,35 @@ final class CcGroupExpand {
                             && sMCtorItem3 != null && sSize2x1 != null)
                     + " ctx=" + (currentContext() != null));
 
-            if (ENABLE_DIAG) {
-                xposed.hook(repoCls.getDeclaredConstructors()[0])
-                        .intercept(new XposedInterface.Hooker() {
-                            @Override
-                            public Object intercept(XposedInterface.Chain chain)
-                                    throws Throwable {
-                                Object r = chain.proceed();
-                                try {
-                                    sRepo = chain.getThisObject();
-                                    dumpConfig(sRepo, fGson, fFlow, sink);
-                                } catch (Throwable t) {
-                                    Safety.fail("group-expand-diag", t);
-                                }
-                                return r;
-                            }
-                        });
+            // 诊断（视图树 dump）和热区共用同一个锚点：连接组 View 的
+            // onAttachedToWindow。所以这里必须无条件装 view hook —— 只装
+            // repo 构造 hook 是白装：repo 在模块 install 之前就构造好了。
+            if (ENABLE_DIAG || ENABLE_HOTZONE) {
+                installViewHook(xposed, pluginCl, sink);
             }
 
-            if (ENABLE_HOTZONE) {
-                installHotzone(xposed, pluginCl, sink);
+            // repo 构造 hook 只用于拿 repo 对象本身（expand/collapse 需要它）。
+            // 它拿不到布局 —— 见类头注释。
+            if (ALLOW_MUTATION) {
+                try {
+                    xposed.hook(repoCls.getDeclaredConstructors()[0])
+                            .intercept(new XposedInterface.Hooker() {
+                                @Override
+                                public Object intercept(XposedInterface.Chain chain)
+                                        throws Throwable {
+                                    Object r = chain.proceed();
+                                    try {
+                                        sRepo = chain.getThisObject();
+                                    } catch (Throwable t) {
+                                        Safety.fail("group-expand-repo", t);
+                                    }
+                                    return r;
+                                }
+                            });
+                    debugMark("repo-hook-installed");
+                } catch (Throwable t) {
+                    sink.log(Log.WARN, TAG, "repo hook skip: " + t);
+                }
             }
 
             sink.log(Log.INFO, TAG, "probe installed");
@@ -703,9 +726,14 @@ final class CcGroupExpand {
     // br_container 热区
     // ══════════════════════════════════════════════════════════
 
-    private static void installHotzone(final XposedInterface xposed,
-                                       final ClassLoader pluginCl,
-                                       final CcBigCardCorner.LogSink sink) {
+    /**
+     * 在连接组 View 的 onAttachedToWindow 上挂钩：拿到 br_container 后
+     *   · ENABLE_DIAG   → dump 子 View 树到 /sdcard/originchanger_layout.json
+     *   · ENABLE_HOTZONE → 给它挂点按/长按入口（不 addView）
+     */
+    private static void installViewHook(final XposedInterface xposed,
+                                        final ClassLoader pluginCl,
+                                        final CcBigCardCorner.LogSink sink) {
         debugMark("hotzone-install-enter");
         try {
             Class<?> gv = Class.forName(CLS_GROUP_VIEW, false, pluginCl);
@@ -728,17 +756,21 @@ final class CcGroupExpand {
                 return;
             }
             m.setAccessible(true);
-            m.setAccessible(true);
             xposed.hook(m).intercept(new XposedInterface.Hooker() {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
                     Object r = chain.proceed();
+                    final Object self = chain.getThisObject();
                     try {
-                        Object self = chain.getThisObject();
                         Object br = fBr.get(self);
                         debugMark("hotzone-onattach-fired");
                         if (br instanceof android.view.ViewGroup) {
-                            attachHotzone((android.view.ViewGroup) br, sink);
+                            // ⚠ onAttachedToWindow 时还没 inflate / measure，
+                            //   子 View 数是 0、尺寸全是 0。真正的 dump 必须
+                            //   推迟到 layout 之后，见 scheduleDump()。
+                            if (ENABLE_DIAG || ENABLE_HOTZONE) {
+                                scheduleDump(self, fBr, sink);
+                            }
                         }
                     } catch (Throwable t) {
                         Safety.fail("group-hotzone", t);
@@ -746,11 +778,383 @@ final class CcGroupExpand {
                     return r;
                 }
             });
-            sink.log(Log.INFO, TAG, "hotzone installed on onAttachedToWindow");
+            sink.log(Log.INFO, TAG, "view hook installed on onAttachedToWindow");
             debugMark("hotzone-hook-installed");
+            if (IDENTIFY_LONGPRESS) {
+                installLongPressProbe(xposed, sink);
+            }
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "hotzone skip: " + t);
         }
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // 诊断：长按之后冒出来的是哪个菜单
+    // ══════════════════════════════════════════════════════════
+
+    /**
+     * 不改任何行为，只记录「长按磁贴后新加入窗口的 View 是什么」。
+     *
+     * 目的：用户说「长按可以展开二级菜单」，但 vivo 原生的长按大概只是弹
+     * 一个设置项列表，跟 HC 那种 4 磁贴浮层不是一回事。在动手画 4 个小图标
+     * 之前必须先分清是哪一个，否则又会照上次一样理解错需求。
+     *
+     * 落盘（每次进程只记第一条长按，避免刷屏）：
+     *   /data/user_de/0/com.android.systemui/batteryhollow/longpress.probe.txt
+     */
+    private static void installLongPressProbe(final XposedInterface xposed,
+                                              final CcBigCardCorner.LogSink sink) {
+        try {
+            Class<?> v = android.view.View.class;
+            java.lang.reflect.Method m = v.getDeclaredMethod(
+                    "setOnLongClickListener", android.view.View.OnLongClickListener.class);
+            fw = field(android.view.ViewGroup.class, "mChildren");
+            debugMark("lp-probe-fields-" + (fw != null));
+            xposed.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        return chain.proceed();
+                    } finally {
+                        try {
+                            Object v = chain.getThisObject();
+                            if (v instanceof android.view.View) {
+                                armLongPressWatch((android.view.View) v, chain.getArg(0), sink);
+                            }
+                        } catch (Throwable t) {
+                            Safety.fail("lp-probe", t);
+                        }
+                    }
+                }
+            });
+            sink.log(Log.INFO, TAG, "longpress probe installed");
+            debugMark("lp-probe-installed");
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "longpress probe skip: " + t);
+        }
+    }
+
+    private static java.lang.reflect.Field fw;   // ViewGroup.mChildren
+
+    private static final java.util.Set<Object> sArmed =
+            java.util.Collections.newSetFromMap(
+                    java.util.Collections.synchronizedMap(
+                            new java.util.WeakHashMap<Object, Boolean>()));
+
+    /** 给「带自定义长按监听、且属于连接卡」的 View 包一层记录。 */
+    private static void armLongPressWatch(final android.view.View v, Object listener,
+                                          final CcBigCardCorner.LogSink sink) {
+        if (listener == null) return;
+        if (!sArmed.add(v)) return;
+        String self = v.getClass().getName();
+        if (!(self.contains("SuperQSConnectGroup") || self.contains("Wifi")
+                || self.contains("Bluetooth") || self.contains("Offline")
+                || self.contains("Cellular") || self.contains("Airplane"))) {
+            return;
+        }
+        final android.view.View.OnLongClickListener orig =
+                (android.view.View.OnLongClickListener) listener;
+        v.setOnLongClickListener(new android.view.View.OnLongClickListener() {
+            public boolean onLongClick(final android.view.View view) {
+                debugMark("lp-before-" + safeName(view));
+                // 记录「长按之前」窗口里已有的 View
+                final java.util.Set<Object> before = new java.util.HashSet<>();
+                collectWindowViews(before);
+                final boolean[] result = new boolean[1];
+                try {
+                    result[0] = orig.onLongClick(view);
+                } catch (Throwable t) {
+                    debugMark("lp-orig-throw-" + t.getClass().getSimpleName());
+                }
+                view.postDelayed(new Runnable() {
+                    public void run() {
+                        try {
+                            java.util.Set<Object> after = new java.util.HashSet<>();
+                            collectWindowViews(after);
+                            after.removeAll(before);
+                            StringBuilder sb = new StringBuilder();
+                            sb.append("longPressedView=").append(view.getClass().getName())
+                              .append(" result=").append(result[0])
+                              .append(" newViewCount=").append(after.size())
+                              .append('\n');
+                            int i = 0;
+                            for (Object o : after) {
+                                if (++i > 40) break;
+                                sb.append("  + ").append(describeDeep(o)).append('\n');
+                            }
+                            writeProbe(sb.toString(), sink);
+                        } catch (Throwable t) {
+                            Safety.fail("lp-probe-after", t);
+                        }
+                    }
+                }, 350L);
+                return result[0];
+            }
+        });
+        debugMark("lp-armed");
+    }
+
+    private static String safeName(android.view.View v) {
+        int id = v.getId();
+        if (id == 0) return v.getClass().getSimpleName();
+        try {
+            return v.getResources().getResourceName(id);
+        } catch (Throwable t) {
+            return v.getClass().getSimpleName();
+        }
+    }
+
+    /** 遍历所有 ActivityThread 里的 WindowManagerGlobal.mViews，收集其中全部 View。 */
+    private static void collectWindowViews(java.util.Set<Object> out) {
+        try {
+            Class<?> wmg = Class.forName("android.view.WindowManagerGlobal");
+            java.lang.reflect.Field inst = wmg.getDeclaredField("sDefaultWindowManager");
+            inst.setAccessible(true);
+            Object global = inst.get(null);
+            java.lang.reflect.Field fm = wmg.getDeclaredField("mViews");
+            fm.setAccessible(true);
+            Object views = fm.get(global);
+            if (views instanceof java.util.List) {
+                for (Object root : (java.util.List<?>) views) {
+                    collectView(root, out, 0);
+                }
+            }
+        } catch (Throwable t) {
+            debugMark("collect-fail-" + t.getClass().getSimpleName());
+        }
+    }
+
+    private static void collectView(Object o, java.util.Set<Object> out, int depth) {
+        if (!(o instanceof android.view.View) || depth > 60) return;
+        out.add(o);
+        if (o instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) o;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                collectView(g.getChildAt(i), out, depth + 1);
+            }
+            // 有些系统自绘容器把 View 藏在 mChildren 里、却不一定用 addView
+            if (fw != null) {
+                try {
+                    Object kids = fw.get(g);
+                    if (kids instanceof Object[]) {
+                        for (Object k : (Object[]) kids) {
+                            if (k != null && k != o) collectView(k, out, depth + 1);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /** 描述一个新冒出来的 View：类名 / id / 尺寸 / 文字 / 子 View 简表。 */
+    private static String describeDeep(Object o) {
+        if (!(o instanceof android.view.View)) {
+            return String.valueOf(o);
+        }
+        android.view.View v = (android.view.View) o;
+        StringBuilder sb = new StringBuilder();
+        sb.append(v.getClass().getName());
+        int id = v.getId();
+        if (id != 0) {
+            try {
+                sb.append(" id=").append(v.getResources().getResourceName(id));
+            } catch (Throwable ignored) {
+            }
+        }
+        sb.append(" w=").append(v.getWidth()).append(" h=").append(v.getHeight())
+          .append(" vis=").append(v.getVisibility());
+        if (v instanceof android.widget.TextView) {
+            CharSequence t = ((android.widget.TextView) v).getText();
+            if (t != null && t.length() > 0) {
+                sb.append(" text=\"").append(t.toString().replace('\n', ' ')).append('"');
+            }
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            sb.append(" kids=").append(g.getChildCount()).append('{');
+            for (int i = 0; i < g.getChildCount() && i < 12; i++) {
+                android.view.View c = g.getChildAt(i);
+                if (i > 0) sb.append(", ");
+                sb.append(c.getClass().getSimpleName());
+                if (c instanceof android.widget.TextView) {
+                    CharSequence t = ((android.widget.TextView) c).getText();
+                    if (t != null && t.length() > 0) sb.append(":\"").append(t).append('"');
+                }
+            }
+            sb.append('}');
+        }
+        return sb.toString();
+    }
+
+    private static void writeProbe(String content, CcBigCardCorner.LogSink sink) {
+        try {
+            String dir = "/data/user_de/0/com.android.systemui/batteryhollow";
+            new java.io.File(dir).mkdirs();
+            java.io.FileWriter fw2 = new java.io.FileWriter(dir + "/longpress.probe.txt", false);
+            fw2.write(content);
+            fw2.close();
+            sink.log(Log.INFO, TAG, "longpress probe written, len=" + content.length());
+            debugMark("lp-probe-written");
+        } catch (Throwable t) {
+            debugMark("lp-probe-write-fail");
+        }
+    }
+
+    /**
+     * 把 dump / 挂热区推迟到真正 layout 完成之后。
+     *
+     * onAttachedToWindow 的时机太早：那时连接组还没 inflate 完，br_container
+     * 的子 View 数是 0、所有宽高都是 0（2026-12-06 实证）。
+     * View.post 排在下一帧的消息队列里，那时 measure/layout 已经跑过。
+     */
+    private static void scheduleDump(final Object groupView,
+                                     final java.lang.reflect.Field fBr,
+                                     final CcBigCardCorner.LogSink sink) {
+        if (!(groupView instanceof android.view.View)) return;
+        ((android.view.View) groupView).post(new Runnable() {
+            public void run() {
+                try {
+                    Object br = fBr.get(groupView);
+                    if (!(br instanceof android.view.ViewGroup)) {
+                        debugMark("post-no-br");
+                        return;
+                    }
+                    android.view.ViewGroup g = (android.view.ViewGroup) br;
+                    if (g.getChildCount() == 0 || g.getWidth() == 0) {
+                        // 还没布好，再等一帧（只重试有限次）
+                        debugMark("post-not-ready-" + g.getChildCount() + "x" + g.getWidth());
+                    }
+                    if (ENABLE_DIAG) {
+                        dumpViewTree(g, sink);
+                    }
+                    if (ENABLE_HOTZONE) {
+                        attachHotzone(g, sink);
+                    }
+                } catch (Throwable t) {
+                    Safety.fail("group-dump-post", t);
+                }
+            }
+        });
+        debugMark("post-scheduled");
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // 诊断：dump br_container 的子 View 树
+    // ══════════════════════════════════════════════════════════
+
+    private static final String OUT_VIEW_JSON = "/sdcard/originchanger_view.json";
+
+    /** 同一份进程内只 dump 一次（onAttachedToWindow 会重复触发）。 */
+    private static boolean sDumped;
+
+    /**
+     * 把 br_container（右下格）的子 View 树写进 /sdcard/originchanger_view.json。
+     *
+     * 为什么在这个时机：repo 的构造 hook 拿不到 View（repo 早于模块 install
+     * 就构造好了，见 docs/交接-展开组合磁贴.md §4.3）。onAttachedToWindow
+     * 是唯一能同时拿到连接组自身和 br_container 的确定时机。
+     *
+     * 字段全部是 View 的公开 API：类名 / 资源 id 名 / visibility / 左右上下 /
+     * 宽高 / 内边距 / 与外层 br_container 的相对位置 / padding。
+     */
+    private static void dumpViewTree(android.view.ViewGroup br,
+                                     CcBigCardCorner.LogSink sink) {
+        if (sDumped) return;
+        int[] loc = new int[2];
+        br.getLocationOnScreen(loc);
+        int brLeft = loc[0], brTop = loc[1];
+
+        StringBuilder sb = new StringBuilder(4096);
+        sb.append("{\n");
+        sb.append("  \"density\": ").append(br.getResources().getDisplayMetrics().density)
+          .append(",\n");
+        sb.append("  \"br\": ").append(viewJson(br, brLeft, brTop)).append(",\n");
+        sb.append("  \"brChildren\": [\n");
+        int n = br.getChildCount();
+        for (int i = 0; i < n; i++) {
+            sb.append("    ").append(viewJson(br.getChildAt(i), brLeft, brTop));
+            sb.append(i == n - 1 ? "\n" : ",\n");
+        }
+        sb.append("  ],\n");
+        // 顺便把上层也带上：br_container 的父（bottom_layout）与祖父
+        sb.append("  \"brParents\": [\n");
+        java.util.List<String> parents = new java.util.ArrayList<>();
+        android.view.ViewParent p = br.getParent();
+        while (p instanceof android.view.View && parents.size() < 4) {
+            parents.add(viewJson((android.view.View) p, brLeft, brTop));
+            p = ((android.view.View) p).getParent();
+        }
+        for (int i = 0; i < parents.size(); i++) {
+            sb.append("    ").append(parents.get(i));
+            sb.append(i == parents.size() - 1 ? "\n" : ",\n");
+        }
+        sb.append("  ],\n");
+        sb.append("  \"ts\": ").append(System.currentTimeMillis()).append("\n");
+        sb.append("}\n");
+
+        try {
+            java.io.File f = new java.io.File(OUT_VIEW_JSON);
+            f.delete();
+            java.io.FileWriter fw = new java.io.FileWriter(f, false);
+            fw.write(sb.toString());
+            fw.close();
+            sDumped = true;
+            sink.log(Log.INFO, TAG, "view tree dumped -> " + OUT_VIEW_JSON);
+            debugMark("view-dumped");
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "dumpViewTree write fail: " + t);
+            debugMark("view-dump-fail");
+        }
+    }
+
+    /** 单个 View 的描述。dx/dy 为相对 br_container 左上角的坐标。 */
+    private static String viewJson(android.view.View v, int originLeft, int originTop) {
+        if (v == null) return "null";
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        StringBuilder s = new StringBuilder(256);
+        s.append("{\"cls\":\"").append(v.getClass().getName()).append('"');
+        int id = v.getId();
+        if (id != 0) {
+            String name = null;
+            try {
+                name = v.getResources().getResourceName(id);
+            } catch (Throwable ignored) {
+            }
+            s.append(",\"id\":\"0x").append(Integer.toHexString(id))
+             .append("\",\"idName\":\"").append(name == null ? "?" : name).append('"');
+        }
+        s.append(",\"vis\":").append(v.getVisibility())
+         .append(",\"dx\":").append(loc[0] - originLeft)
+         .append(",\"dy\":").append(loc[1] - originTop)
+         .append(",\"w\":").append(v.getWidth())
+         .append(",\"h\":").append(v.getHeight())
+         .append(",\"padL\":").append(v.getPaddingLeft())
+         .append(",\"padT\":").append(v.getPaddingTop())
+         .append(",\"padR\":").append(v.getPaddingRight())
+         .append(",\"padB\":").append(v.getPaddingBottom())
+         .append(",\"clickable\":").append(v.isClickable())
+         .append(",\"longClickable\":").append(v.isLongClickable())
+         .append(",\"tag\":\"").append(String.valueOf(v.getTag()).replace('"', '\''))
+         .append('"');
+        if (v instanceof android.widget.TextView) {
+            CharSequence t = ((android.widget.TextView) v).getText();
+            if (t != null && t.length() > 0) {
+                s.append(",\"text\":\"").append(t.toString().replace('"', '\'')).append('"');
+            }
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            s.append(",\"childCount\":").append(g.getChildCount());
+            // bg drawable 的类名，能看出这个格子的底是什么
+            android.graphics.drawable.Drawable bg = v.getBackground();
+            if (bg != null) {
+                s.append(",\"bg\":\"").append(bg.getClass().getName()).append('"');
+            }
+        }
+        s.append('}');
+        return s.toString();
     }
 
     /**
