@@ -30,6 +30,37 @@ $ErrorActionPreference = 'Stop'
 $apk = "D:\rom\lspbuild2\out\BatteryHollow.apk"
 $DB  = "/data/adb/lspd/config/modules_config.db"
 
+# ── 预检：拒绝用「不含 UI」的 APK 覆盖已装版本 ─────────────────
+# build.ps1 产物 out\BatteryHollow.apk（~0.2 MB）**只有 Xposed 模块代码**，
+# 没有 SettingsActivity / Glasmio / Compose 界面。
+# 一旦用它 pm install -r，桌面图标就会「点了闪退/没反应」（ClassNotFoundException）。
+# 2026-12-07 已经因为这个坑把 iQOO 上的设置页搞没了。
+# 想看设置页必须用 tools\build-and-install.ps1 产出 out\OriginChanger.apk（~6.3 MB）。
+function Test-ApkHasUi([string]$path) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($path)
+    try {
+        $e = $zip.Entries | Where-Object { $_.Name -eq 'classes.dex' } | Select-Object -First 1
+        if (-not $e) { return $false }
+        $ms = New-Object System.IO.MemoryStream
+        $st = $e.Open(); $st.CopyTo($ms); $st.Close()
+        $txt = [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
+        return $txt.Contains('SettingsActivity')
+    } finally { $zip.Dispose() }
+}
+if (-not (Test-Path $apk)) { throw "APK 不存在: $apk" }
+if (-not (Test-ApkHasUi $apk)) {
+    $ui = "D:\rom\lspbuild2\out\OriginChanger.apk"
+    $hint = if (Test-Path $ui) { "已有含 UI 的产物: $ui（请确认它是最新的）" } else { "请先运行 tools\build-and-install.ps1 生成 $ui" }
+    throw @"
+❌ 拒绝部署：$apk 不含 SettingsActivity（这是 build.ps1 的纯模块产物，无界面）。
+   装下去会让桌面图标点开闪退。
+   $hint
+   要带界面请改用：powershell -File tools\build-and-install.ps1
+"@
+}
+Write-Host "APK 预检通过（含 SettingsActivity）: $apk"
+
 # 动态识别 iQOO15：遍历所有在线设备，取 model=V2505A/PD2505 的那个（排除 K20/raphael）
 $s = $null
 $devLines = adb devices | Select-Object -Skip 1 | Where-Object { $_ -match "\S+\s+device\s*$" }

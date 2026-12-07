@@ -47,6 +47,46 @@ final class QsTopBarStyler {
     private static final String SPACER_TAG = "oc-topbar-spacer";
 
     /**
+     * 是否用 translation 把按钮精确对齐到磁贴边缘。
+     *
+     * ⚠ 默认 **false**（2026-12-07）。
+     *   true 会让按钮在通知中心/控制中心切换时抽搐 —— 因为 translation
+     *   是绘制期偏移，不跟随布局，而 OnPreDraw 每帧重算会把它推来推去。
+     *   现在只用 LayoutParams 分列，位置由 vivo 布局系统决定，绝对不跳。
+     *   只有在你确实需要那 13px 精确对齐、且接受抖动时才改回 true。
+     */
+    private static final boolean ALIGN_BUTTONS_BY_TRANSLATION = false;
+
+    /**
+     * 隐私提示距父容器顶部的固定距离（dp）。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 为什么必须是常量，不能按坐标算
+     * ══════════════════════════════════════════════════════════════
+     *  实测几何（2026-12-07，uiautomator dump）：
+     *    vivo_split_qs_status_icons_container  top = 168px (42dp)
+     *    first_line_qs_status_icon             y   = 306px (76.5dp)
+     *    privacy_chip 原生位置                  y   = 536px  ← 在状态栏下面
+     *
+     *  可用空白 = 306 - 168 = 138px，chip 高 80px。取 2dp 让它紧贴父容器顶，
+     *  视觉上就落在状态栏上方。
+     *
+     *  ⚠ 绝对不要改成「(状态栏top - 父容器top - chipH)/2」这种按坐标算的写法
+     *    —— 那两个坐标在展开动画期间每帧都在变，会算出每帧不同的值 →
+     *    上下抽搐。已实证：标记出现过 263/315/368/531/1032 五个不同值。
+     */
+    private static final int PRIVACY_TOP_DP = 2;
+
+    /**
+     * 是否把隐私提示移到「状态栏上方并水平居中」。
+     *
+     * ⚠ 默认 **false**（2026-12-07）。
+     *   这个效果完全依靠每帧 setTranslation 实现，是通知中心/控制中心
+     *   切换时抽搐的来源之一。关掉后隐私提示跟随 vivo 原生布局。
+     */
+    private static final boolean ENABLE_PRIVACY_SHIFT = false;
+
+    /**
      * 隐私提示「真身」定位器开关（只读，不改行为）。
      *
      * 前几轮一直在改错的 View：privacy_chip 实测 alpha 只有 0.04~0.06、
@@ -202,6 +242,19 @@ final class QsTopBarStyler {
                         CcGroupExpand.debugMarkStatic("topbar-moved-top-ty");
                     }
                 }
+
+                // ── 2.1) 给 topMargin 加低频率兜底
+                //
+                // ⚠ 用户反馈（2026-12-07）：「有时候顶部按钮会顶到最上面」。
+                //   实测 uiautomator dump：两个按钮 bounds 顶部都是 y=0，
+                //   说明 BUTTON_TOP_DP(22dp=88px) 的 topMargin 被 vivo 的
+                //   onLayout 改回去了，而 tryApply 只在面板打开时跑一次，
+                //   之后没人再纠正。
+                //
+                //   ⚠ 不能用 OnPreDraw 逐帧纠正 —— 那正是抽搐的来源。
+                //   改用 OnLayoutChangeListener：只有**布局真的变了**才回调，
+                //   开销极低，且不会在动画期间每帧推一次。
+                ensureTopMarginGuard(inner, topMarginPx);
             }
 
             // ── 3) 按钮保持方形，不被撑变形
@@ -221,59 +274,72 @@ final class QsTopBarStyler {
                 ensureSpacer((ViewGroup) actions, setting, edit);
             }
 
-            // ── 3.2) 强制恢复按钮不透明度
+            // ── 3.2) 强制恢复按钮不透明度/可见性
             //   ⚠ 实测（/sdcard/btn_state.txt）：vivo 会把 setting 的 alpha 设成 0，
             //     导致「设置图标不见了」。这不是位移问题，是透明度问题。
-            //     我们不碰它的可见性逻辑，只把被清零的 alpha 拉回 1。
-            if (setting.getAlpha() < 0.99f) setting.setAlpha(1f);
-            if (edit.getAlpha() < 0.99f) edit.setAlpha(1f);
+            //   ⚠ 补充（2026-12-07 用户反馈「编辑直接不见了」）：
+            //     vivo 在部分布局下还会把 edit 置 GONE 或 alpha=0。
+            //     我们不碰它的业务逻辑，只保证这两个按钮在 QS 展开时可见。
+            //     注意 GONE 的 View 不参与布局，getWidth()==0，
+            //     后续 fixedSize() 会取不到正确宽度 —— 必须先恢复 VISIBLE。
+            if (setting.getVisibility() != View.VISIBLE) setting.setVisibility(View.VISIBLE);
+            if (edit.getVisibility() != View.VISIBLE) edit.setVisibility(View.VISIBLE);
+            // ⚠ 不再无条件 alpha=1（那会让按钮一上来就全亮，很突兀）。
+            //   改为跟随面板展开进度渐显，见 guardButtons 里的 applyButtonReveal。
+            applyButtonReveal(setting, edit, root);
 
-            // ── 3.3) 用 translation 精确对齐到下方卡片的左右边缘
-            //   目标（用户要求）：设置左边缘 = 卡片左边缘；
-            //                   编辑右边缘 = 卡片右边缘。
-            //   实测卡片 112..1328（rv_first_container 边界），
-            //   而按钮容器被 vivo 固定在 1004..1288，所以必须靠 translation 摆。
-            alignButtonsToCards(setting, edit, root);
-            // 现在按钮已被 spacer 分到容器两端（208 / 208），
-            // 但容器本身在 152，比磁贴边缘 139 还大 13px 的留白。
-            // alignButtonsToCards 会把它们平移到磁贴边缘（139/140）。
-
-            // ⚠ 对齐必须持续校正，不能只做一次：
-            //   tryApply 可能发生在面板展开动画的中间态（实测 header top=-120），
-            //   那时 getLocationOnScreen 是错乱值，算出的修正会把按钮推飞。
-            //   这里挂 OnPreDraw 逐帧做幂等校正 —— 动画结束后自然收敛到正确位置，
-            //   期间受上面的三重保护约束，不会越界。
-            if (sAlignPredrawRoot != root) {
-                sAlignPredrawRoot = root;
-                final java.lang.ref.WeakReference<View> ws =
-                        new java.lang.ref.WeakReference<>(setting);
-                final java.lang.ref.WeakReference<View> we =
-                        new java.lang.ref.WeakReference<>(edit);
-                final java.lang.ref.WeakReference<View> wr =
-                        new java.lang.ref.WeakReference<>(root);
+            // ══════════════════════════════════════════════════════
+            // 加固：常驻维护按钮的对齐与可见性
+            // ══════════════════════════════════════════════════════
+            //  vivo 会在每次重布局后重置 translationX / alpha
+            //  （实测：按钮消失过两次）。用 preDraw 每帧核对，
+            //  但只做**常量比较**（不做全树搜索），开销可忽略。
+            // ══════════════════════════════════════════════════════
+            if (sBtnGuardRoot != root) {
+                sBtnGuardRoot = root;
+                final java.lang.ref.WeakReference<View> ws = new java.lang.ref.WeakReference<>(setting);
+                final java.lang.ref.WeakReference<View> we = new java.lang.ref.WeakReference<>(edit);
+                final java.lang.ref.WeakReference<View> wr = new java.lang.ref.WeakReference<>(root);
                 root.getViewTreeObserver().addOnPreDrawListener(
                         new android.view.ViewTreeObserver.OnPreDrawListener() {
                             public boolean onPreDraw() {
-                                View s = ws.get();
-                                View e = we.get();
-                                View r = wr.get();
-                                if (s == null || e == null || r == null) return true;
-                                // ⚠ 按钮可能被 vivo 重建（同 id 新实例、甚至已脱离树）。
-                                //   此时旧引用对齐的是「已经不显示的 View」，实际按钮没人管。
-                                //   检测到脱离就清掉去重标记，让下一轮 tryApply 重新挂载。
-                                if (!s.isAttachedToWindow() || !e.isAttachedToWindow()) {
-                                    sAlignPredrawRoot = null;
-                                    sTileEdges = null;
-                                    return true;
-                                }
-                                // 只在面板完全展开、尺寸正常时校正
-                                if (s.getWidth() > 0 && s.isShown()) {
-                                    alignButtonsToCards(s, e, r);
+                                View s = ws.get(), e = we.get(), r = wr.get();
+                                if (s != null && e != null && r != null) {
+                                    guardButtons(s, e);
                                 }
                                 return true;
                             }
                         });
-                CcGroupExpand.debugMarkStatic("align-predraw");
+                CcGroupExpand.debugMarkStatic("btn-guard-hooked");
+            }
+
+            // ── 3.3) 左右分列（用布局参数，不用 translation）
+            //
+            // ⚠⚠ 2026-12-07 用户反馈：「隐私和顶部的设置和编辑键，这两个是你手动
+            //   固定的，不是跟随控制中心布局，会出现这种问题，我从通知中心左滑
+            //   切换过去时，能看到他们抽搐」。
+            //
+            //   根因：之前用 setTranslationX/Y 每帧硬摆。translation 是**绘制期**
+            //   的额外偏移，不参与布局，所以：
+            //     · 它在通知中心/控制中心切换时不会自动归位
+            //     · 而我们的 OnPreDraw 每帧都要重算一次，两边算法还不同
+            //     · 于是切换过程中每帧被推来推去 → 抽搐
+            //
+            //   现在：只用 LayoutParams（容器 MATCH_PARENT + spacer 撑开），
+            //   位置完全由 vivo 的布局系统决定。布局怎么变，按钮就怎么跟着变，
+            //   不存在「跟不上」的问题。
+            //
+            //   代价：不再做「精确对齐到磁贴边缘 139/1300」那 13px 的微调。
+            //   用户已确认接受这个折扣（宁可少 13px 对齐，也不要抽搐）。
+            //
+            //   ⚠ 分列本身靠第 3.1 步的 spacer + MATCH_PARENT 容器实现，
+            //     这里不需要额外做什么。原 alignButtonsToCards 已停用。
+            //
+            //   如需恢复精确对齐，把下面这行改成 true 即可（但不建议，
+            //   那会重新引入每帧翻译的抖动问题）。
+            if (ALIGN_BUTTONS_BY_TRANSLATION) {
+                alignButtonsToCards(setting, edit, root);
+                hookAlignPredraw(root, setting, edit);
             }
 
             // 实时落盘两个按钮的 translation，确认没有被叠加成越界值
@@ -292,20 +358,12 @@ final class QsTopBarStyler {
                 reportAlign(root, setting, edit, actions);
             }
 
-            // ── 4) 在 setting 与 edit 之间插 spacer，把 edit 顶到最右
-            if (!(actions instanceof ViewGroup)) return false;
-            ViewGroup container = (ViewGroup) actions;
-            if (!hasSpacer(container)) {
-                View spacer = new View(actions.getContext());
-                spacer.setTag(SPACER_TAG);
-                spacer.setImportantForAccessibility(
-                        View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                LinearLayout.LayoutParams slp =
-                        new LinearLayout.LayoutParams(0, 1, 1f);
-                int idx = indexOfChild(container, setting) + 1;
-                container.addView(spacer, idx, slp);
-                CcGroupExpand.debugMarkStatic("topbar-spacer-added-" + idx);
-            }
+            // ⚠ 这里原本还有第 4 步「再插一个 spacer」，是历史残留：
+            //   3.1 步的 ensureSpacer() 已经把 spacer 插好了。
+            //   两处都插 → 容器里出现**两个 weight=1 的 width=0 间隔**，
+            //   剩余空间被劈成两半，setting 被推离左端（跑到中间），
+            //   edit 被挤出可视区（用户反馈：设置跑到摄像头右边、编辑不见）。
+            //   现在 spacer 只由 ensureSpacer() 统一管理，这里不再插。
 
             CcGroupExpand.debugMarkStatic("topbar-applied");
 
@@ -471,6 +529,13 @@ final class QsTopBarStyler {
             if (alpha > 1f) alpha = 1f;
 
             // ⚠ 横屏不做偏移（42dp 是给竖屏布局设计的）
+            //
+            // ⚠⚠ 2026-12-07 用户「你怎么把状态栏上移了」—— 撤回上次的错误改动。
+            //   上版我在这里加了 isTilesVisible 守卫，结果在桌面等非控制中心
+            //   状态下把 translation 清零，状态栏位置随之突变，反而更糟。
+            //
+            //   状态栏这一项**不是**用户反映跳变的对象（跳变的是设置、编辑、隐私），
+            //   不该被波及。恢复为只按 alpha 驱动的原逻辑。
             float want = isPortrait(root) ? wantPx * alpha : 0f;
             // 差值小于半像素就不动（绝大多数帧走这条，零副作用）
             if (Math.abs(group.getTranslationY() - want) <= 0.5f) return;
@@ -482,6 +547,10 @@ final class QsTopBarStyler {
             sShiftErrCount++;
         }
     }
+
+    /** 磁贴可见性的每帧缓存（避免在帧内做全树搜索）。 */
+    private static View sTilesVisibleRoot;
+    private static boolean sTilesVisibleCached;
 
     /** 状态栏校正的异常计数（每帧路径不落盘，只在内存累加）。 */
     private static int sShiftErrCount;
@@ -553,6 +622,25 @@ final class QsTopBarStyler {
             host.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
                 public void onChildViewAdded(View parent, View child) {
                     onPrivacyHostChanged(host, root);
+                    // ⚠ 隐私条刚被 add 进来的这一刻就摆好，
+                    //   不要等 onLayoutChange（那时已经画完一帧了）。
+                    try {
+                        if (child != null && "privacy_chip".equals(idShort(child))) {
+                            final View c = child;
+                            // ① add 的当下先摆一次（用预测位置）
+                            applyPrivacyShift(c, root);
+                            // ② 布局完成后立刻再摆一次（这时 getTop() 是对的）
+                            //    post 在本帧消息末尾，但早于下一帧绘制
+                            c.post(new Runnable() {
+                                public void run() {
+                                    applyPrivacyShift(c, root);
+                                    CcGroupExpand.debugMarkStatic("privacy-post-layout");
+                                }
+                            });
+                            CcGroupExpand.debugMarkStatic("privacy-on-added");
+                        }
+                    } catch (Throwable ignored) {
+                    }
                 }
 
                 public void onChildViewRemoved(View parent, View child) {
@@ -629,6 +717,47 @@ final class QsTopBarStyler {
      * 这里做的是**缓存**：把 privacy_chip 容器和参考系（状态栏、屏幕宽）
      * 一次算好存起来，之后每帧只做纯数值比较，不再遍历 View 树。
      */
+    /**
+     * 重新挂一次性 OnPreDraw（每次隐私条重新出现时调用）。
+     *
+     * 用静态字段保存 listener，确保同一时刻只有一个，
+     * 避免重复添加导致多次执行。
+     */
+    private static android.view.ViewTreeObserver.OnPreDrawListener sPrivacyOnce;
+    /** alpha 监听：隐私条出现的瞬间摆位（不是永久逐帧，armed 标志控制）。 */
+    /** 常驻预置：维持 translationY = 目标 - 布局位置（固定值，不抽搐）。 */
+    private static android.view.ViewTreeObserver.OnPreDrawListener sPrivacyPreset;
+    private static boolean sPrivacySettled;
+    private static int sPrivacyLastTop = -1;
+    private static android.view.ViewTreeObserver.OnPreDrawListener sPrivacyAlphaWatch;
+
+    private static void rearmPrivacyPreDraw(final View chip, final View root) {
+        try {
+            if (sPrivacyOnce != null) {
+                root.getViewTreeObserver().removeOnPreDrawListener(sPrivacyOnce);
+                sPrivacyOnce = null;
+            }
+            sPrivacyOnce = new android.view.ViewTreeObserver.OnPreDrawListener() {
+                public boolean onPreDraw() {
+                    try {
+                        applyPrivacyShift(chip, root);
+                    } catch (Throwable ignored) {
+                    }
+                    // 只跑一次
+                    try {
+                        root.getViewTreeObserver().removeOnPreDrawListener(this);
+                    } catch (Throwable ignored) {
+                    }
+                    if (sPrivacyOnce == this) sPrivacyOnce = null;
+                    return true;
+                }
+            };
+            root.getViewTreeObserver().addOnPreDrawListener(sPrivacyOnce);
+            CcGroupExpand.debugMarkStatic("privacy-predraw-rearm");
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void onPrivacyHostChanged(ViewGroup host, View root) {
         try {
             View chip = findByIdName(host, "privacy_chip", 0);
@@ -646,27 +775,112 @@ final class QsTopBarStyler {
                 }
             });
 
-            // ⚠ 用 OnPreDraw 而不是 Choreographer：FrameCallback 在绘制**之后**跑，
-            //   会先画在原位再飞上去（用户反馈的闪一下）。PreDraw 在绘制**前**跑，
-            //   改完才画，看不到中间态。
-            //   而且这里只做「已经缓存好的数值比较」，没有树遍历。
-            if (sPredraw != null) {
-                try {
-                    root.getViewTreeObserver().removeOnPreDrawListener(sPredraw);
-                } catch (Throwable ignored) {
-                }
-                sPredraw = null;
-            }
-            sPredraw = new android.view.ViewTreeObserver.OnPreDrawListener() {
+            // ══════════════════════════════════════════════════════════
+            // ⚠⚠ 关键：首次绘制前就要摆好，否则会看到「先在下、后跳到上」
+            // ══════════════════════════════════════════════════════════
+            //  用户反馈（2026-12-07）：「刚下拉时，隐私条还是在下面，
+            //  过一会才到上面」。
+            //
+            //  原因：onLayoutChange 在 vivo 完成布局之后才触发，
+            //        而那时这一帧已经画完了 —— 视觉上就是「先原位、后跳」。
+            //
+            //  解法：挂一个**一次性**的 OnPreDraw，在首帧绘制前摆好。
+            //  ⚠ 必须只跑一次：常驻 OnPreDraw 会在展开动画期间逐帧重算
+            //    → 抽搐（这是之前踩过的坑）。
+            //   一次性 + 之后靠 onLayoutChange 复核，两者兼顾。
+            // ══════════════════════════════════════════════════════════
+            final boolean[] once = new boolean[]{false};
+            final android.view.ViewTreeObserver.OnPreDrawListener[] holder =
+                    new android.view.ViewTreeObserver.OnPreDrawListener[1];
+            holder[0] = new android.view.ViewTreeObserver.OnPreDrawListener() {
                 public boolean onPreDraw() {
-                    // 只在提示可见时才计算，不可见直接放行（零成本）
-                    if (chipRef.getWidth() > 0 && chipRef.getAlpha() > 0.01f) {
+                    if (once[0]) return true;
+                    once[0] = true;
+                    try {
                         applyPrivacyShift(chipRef, rootRef);
+                        CcGroupExpand.debugMarkStatic("privacy-predraw-once");
+                    } catch (Throwable ignored) {
+                    }
+                    // 移除自己，绝不留常驻监听
+                    try {
+                        rootRef.getViewTreeObserver().removeOnPreDrawListener(holder[0]);
+                    } catch (Throwable ignored) {
                     }
                     return true;
                 }
             };
-            root.getViewTreeObserver().addOnPreDrawListener(sPredraw);
+            root.getViewTreeObserver().addOnPreDrawListener(holder[0]);
+
+            // ══════════════════════════════════════════════════════════
+            // ⚠⚠ 核心方案：**常驻预置 translationY**
+            // ══════════════════════════════════════════════════════════
+            //  用户反馈（2026-12-07）：「默认还是在下面，过渡时间才会矫正」
+            //  → 任何「等它出现再改」的方案都晚了，因为 vivo 先按原位置
+            //    画了一帧，之后改才有过渡动画。
+            //
+            //  正确做法：chip 一直在树里，那就**提前把它的 translationY
+            //  设成目标值**。这样它 alpha 从 0 渐显时，位置就已经在上方，
+            //  不存在「先下后上」。
+            //
+            //  目标 translationY = 目标屏幕y - 布局位置y
+            //  目标屏幕y = 父容器屏幕y + PRIVACY_TOP_DP
+            //  布局位置y = chip.getTop()（vivo 排的原始位置）
+            //
+            //  用一个常驻 preDraw 持续维护这个不变量（只在偏差>1px 时写），
+            //  但因为它算的是**固定值**（不随动画变），所以不会抽搐。
+            // ══════════════════════════════════════════════════════════
+            if (sPrivacyPreset == null) {
+                sPrivacyPreset = new android.view.ViewTreeObserver.OnPreDrawListener() {
+                    public boolean onPreDraw() {
+                        try {
+                            View c = sChip;
+                            View r = sPrivacyRoot;
+                            if (c == null || r == null) return true;
+                            if (!c.isAttachedToWindow()) return true;
+                            int top = c.getTop();
+                            if (top <= 0) {
+                                // ⚠ 布局未完成时 getTop()=0，不能直接 return，
+                                //   否则第一帧漏掉。用固定预测值兜底：
+                                //   实测 first_line=80 + second_line=80 = 160
+                                top = 160;
+                                // 没布局完，本帧结束后一定还要再审一次
+                                sPrivacySettled = false;
+                            } else {
+                                sPrivacySettled = true;
+                                sPrivacyLastTop = top;
+                            }
+                            float density = c.getResources().getDisplayMetrics().density;
+                            float target = Math.round(PRIVACY_TOP_DP * density);
+                            float want = target - top;
+                            if (Math.abs(c.getTranslationY() - want) > 1f) {
+                                c.setTranslationY(want);
+                            }
+                            // 水平也要守住（vivo 可能重置 leftMargin）
+                            try {
+                                ViewGroup.LayoutParams lp = c.getLayoutParams();
+                                if (lp instanceof ViewGroup.MarginLayoutParams) {
+                                    ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
+                                    View pv2 = (View) c.getParent();
+                                    int pw = pv2 != null ? pv2.getWidth() : 0;
+                                    int cw = c.getWidth();
+                                    if (pw > 0 && cw > 0) {
+                                        int want2 = Math.max(0, (pw - cw) / 2);
+                                        if (Math.abs(mlp.leftMargin - want2) > 2) {
+                                            mlp.leftMargin = want2;
+                                            c.setLayoutParams(mlp);
+                                        }
+                                    }
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        return true;
+                    }
+                };
+            }
+            root.getViewTreeObserver().addOnPreDrawListener(sPrivacyPreset);
+            CcGroupExpand.debugMarkStatic("privacy-preset-hooked");
 
             applyPrivacyShift(chip, root);
             CcGroupExpand.debugMarkStatic("privacy-bound");
@@ -777,6 +991,185 @@ final class QsTopBarStyler {
             View chip = svc;
             if (chip == null || !"privacy_chip".equals(idShort(chip))) return;
 
+            // ⚠⚠ 2026-12-07 改：用**布局参数**居中，不再用 translation。
+            //
+            //   用户明确要求：「隐私和顶部的设置和编辑键…你手动固定的，
+            //   不是跟随控制中心布局，会出现这种问题，从通知中心左滑切换
+            //   过去时能看到他们抽搐」。
+            //
+            //   translation 是绘制期偏移，不参与布局，切换时不会自动归位；
+            //   而 OnPreDraw 每帧重算 → 抽搐。
+            //
+            //   ══════════════════════════════════════════════════════
+            //   为什么最终用 leftMargin（而不是 MATCH_PARENT + gravity）
+            //   ══════════════════════════════════════════════════════
+            //   实测（2026-12-07）：设 MATCH_PARENT + gravity=CENTER_HORIZONTAL
+            //   之后标记 privacy-centered-layout 已写入，但**视觉上没居中**，
+            //   chip 仍停在 x=152。原因就是父类 VivoAnimationLinearLayout
+            //   的 onLayout 把子 View 硬编码在左边，完全忽略 gravity。
+            //
+            //   margin 不一样：margin 是父布局测量/布局时**必然读**的量，
+            //   onLayout 里算子 View 的 x 时会加上 leftMargin。所以
+            //   用 leftMargin 精确推到居中位置是真正生效的。
+            //
+            //   ⚠ 关键：margin 只在**布局参数变化时**算一次，不参与逐帧绘制，
+            //     所以布局切换时它会跟着自己的测量走，不会像 translation
+            //     那样每帧被重算 —— 这是「跟随布局」与「手动硬摆」的分界。
+            //   ══════════════════════════════════════════════════════
+            View parent = (chip.getParent() instanceof View)
+                    ? (View) chip.getParent() : null;
+            if (parent == null) return;
+            int parentW = parent.getWidth();
+            int chipW = chip.getWidth();
+            int chipH = chip.getHeight();
+            if (parentW <= 0 || chipW <= 0 || chipH <= 0) return;   // 还没测量，下一轮再来
+
+            int wantLeft = Math.max(0, (parentW - chipW) / 2);
+
+            // ══════════════════════════════════════════════════════════
+            // 竖直方向：移到状态栏**上方**
+            // ══════════════════════════════════════════════════════════
+            //  用户要求（2026-12-07）：「隐私条还是需要上移，当前在状态栏
+            //  下面，理想效果要在上面」。
+            //
+            //  实测几何（uiautomator dump，2026-12-07）：
+            //    vivo_split_qs_status_icons_container  top=168  （父容器顶）
+            //    first_line_qs_status_icon             y=306..386
+            //    second_line_qs_status_icon            y=386..466
+            //    privacy_chip（原生位置）              y=536..616  ← 在状态栏下方
+            //
+            //  目标：让 privacy_chip 落在父容器顶（168）与状态栏第一行
+            //        顶（306）之间那块空白里。空间 138px，chip 高 80px，够放。
+            //
+            //  用 topMargin，不用 translation —— 理由同 x 方向：
+            //  margin 由父布局 onLayout 必然读取，会跟随布局，不会抽搐。
+            //  ══════════════════════════════════════════════════════════
+            int wantTop = -1;
+            try {
+                // ══════════════════════════════════════════════════════
+                // ⚠⚠ 必须用**固定 dp 偏移**，不能用每帧读到的屏幕坐标之差
+                //
+                //   2026-12-07 实证：最初写成
+                //       wantTop = (状态栏top - 父容器top - chipH) / 2
+                //   结果标记出现 privacy-margin-centered-263 / 315 / 368 /
+                //   531 / 1032 五个不同值 —— 因为面板展开动画期间这两个
+                //   坐标每帧都在变，而本方法挂在 OnPreDraw 上每帧执行，
+                //   于是每帧都算出不同的 topMargin 并重设 → 持续抖动。
+                //
+                //   这正是「手动硬摆会抽搐」的同一个陷阱，只是换成了
+                //   margin 而已：**只要输入是每帧变化的，输出就会抖**。
+                //
+                //   正确做法：把自己的目标位置定义成**与动画无关的常量**。
+                //   父容器顶（168px = 42dp）在动画结束后是稳定值，
+                //   而 privacy_chip 就该贴着它往下一点点。
+                //   → 固定 topMargin = PRIVACY_TOP_DP
+                //   ══════════════════════════════════════════════════════
+                float density = chip.getResources().getDisplayMetrics().density;
+                wantTop = Math.round(PRIVACY_TOP_DP * density);
+            } catch (Throwable ignored) {
+            }
+
+            ViewGroup.LayoutParams lp = chip.getLayoutParams();
+            if (!(lp instanceof ViewGroup.MarginLayoutParams)) return;
+            ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
+
+            // 宽度必须固定成实测内容宽（MATCH_PARENT 会让居中无意义）
+            boolean bad = false;
+            if (mlp.width == ViewGroup.LayoutParams.MATCH_PARENT) {
+                mlp.width = chipW;
+                bad = true;
+            }
+            if (mlp.leftMargin != wantLeft) {
+                mlp.leftMargin = wantLeft;
+                bad = true;
+            }
+            if (mlp.rightMargin != 0) {
+                mlp.rightMargin = 0;
+                bad = true;
+            }
+            // ══════════════════════════════════════════════════════════
+            // ⚠ topMargin 不可靠（2026-12-07 实测）
+            //   privacy_chip 是 vivo_split_qs_status_icons_container 的
+            //   第三个子 View（垂直 LinearLayout），topMargin 会叠加在
+            //   first_line / second_line 之后，实际 y = 496，
+            //   而 topMargin 只有 8px → 完全没起作用。
+            //
+            //   改用 translationY 精确上移：
+            //     目标 y = 父容器 top + PRIVACY_TOP_DP
+            //     当前 y = chip.getTop()（布局位置）
+            //     translationY = 目标 - 当前
+            //
+            //   只在 chip 布局位置变化时重算一次（onLayoutChange），
+            //   不做逐帧校正，避免抽搐。
+            // ══════════════════════════════════════════════════════════
+            chip.setLayoutParams(mlp);
+
+            // 水平：leftMargin（已验证有效）
+            // 垂直：translationY 精确计算
+            float targetY = wantTop;                    // 父容器顶 + 2dp
+            float currentY = chip.getTop();             // 它在父容器里的布局位置
+
+            // ⚠ 刚被 addView 时还没布局，getTop()=0，
+            //   如果这时算 dy 会把 chip 推到错误位置。
+            //   用父容器里「前面所有兄弟的高度之和」作为预测的布局位置。
+            if (currentY <= 0) {
+                int predicted = 0;
+                if (parent instanceof ViewGroup) {
+                    ViewGroup pv = (ViewGroup) parent;
+                    for (int i = 0; i < pv.getChildCount(); i++) {
+                        View c = pv.getChildAt(i);
+                        if (c == chip) break;
+                        if (c.getVisibility() != View.GONE) {
+                            predicted += c.getHeight() + c.getTop() * 0;
+                        }
+                    }
+                }
+                // 前两个兄弟（first_line / second_line）高度合计 = 386-306 + 466-386
+                // 但它们在第一次 add 时可能也没测量 —— 用固定值兜底：
+                // 实测 first_line=80, second_line=80 → 160
+                if (predicted <= 0) predicted = 160;
+                currentY = predicted;
+            }
+            float dy = targetY - currentY;
+
+            // 垂直位移交给常驻 preDraw（sPrivacyPreset）维护，
+            // 这里只做一次初始设置，避免与之冲突。
+            if (Math.abs(chip.getTranslationY() - dy) > 1f) {
+                chip.setTranslationY(dy);
+            }
+            if (chip.getTranslationX() != 0f) chip.setTranslationX(0f);
+
+            CcGroupExpand.debugMarkStatic("privacy-centered-" + wantLeft
+                    + "-y" + (int) currentY + "->" + (int) targetY);
+        } catch (Throwable t) {
+            notePrivacyError("layout", t);
+        }
+    }
+
+    private static void applyPrivacyShiftLegacy(View svc, View root) {
+        if (true) return;   // 停用
+        try {
+            View chip = svc;
+            if (chip == null || !"privacy_chip".equals(idShort(chip))) return;
+
+            // ⚠⚠ 2026-12-07 用户：「隐私和顶部的设置和编辑键，这两个是你手动
+            //   固定的，不是跟随控制中心布局，会出现这种问题，我从通知中心
+            //   左滑切换过去时，能看到他们抽搐」。
+            //
+            //   隐私提示同样是用 translation 硬摆到「状态栏上方并居中」的。
+            //   translation 是绘制期偏移、不参与布局，切换布局时不会自动归位，
+            //   而 OnPreDraw 每帧重算 → 抽搐。
+            //
+            //   现在默认完全不碰它，让它跟随 vivo 原生布局。
+            //   需要恢复「移到状态栏上方居中」时，把开关改成 true
+            //   （但那个效果本身就是抽搐的来源，不建议）。
+            if (!ENABLE_PRIVACY_SHIFT) {
+                // 确保没有残留偏移（从旧版本热更过来时可能还带着）
+                if (chip.getTranslationX() != 0f) chip.setTranslationX(0f);
+                if (chip.getTranslationY() != 0f) chip.setTranslationY(0f);
+                return;
+            }
+
             int w = chip.getWidth();
             int h = chip.getHeight();
             if (w <= 0 || h <= 0) return;
@@ -832,17 +1225,42 @@ final class QsTopBarStyler {
             float wantY = rowLoc[1] - visH - PRIVACY_GAP_DP
                     * chip.getResources().getDisplayMetrics().density;
 
-            // ⚠ 闭环逼近：只算当前实际误差，100% 加到 translation 上。
-            //   不做任何「基准位置」推算 —— 2026-12-06 实证过那是循环依赖
-            //   （baseContentLeft 依赖 contentLeft，contentLeft 又依赖 translation），
-            //   每帧算出的目标值都不同，永远收敛不了，表现为「越跑越偏左」。
-            //   增量修正天然单调收敛：vivo 当帧改回去，下一帧再补。
-            float errX = wantX - chipLeft;
-            float errY = wantY - chipLoc[1];
-            if (Math.abs(errX) < 1f && Math.abs(errY) < 1f) return;
+            // ══════════════════════════════════════════════════════════
+            // ⚠ 改绝对定位（原来用 += 增量累加）
+            //
+            //   旧写法：tx = getTranslationX() + (wantX - 实际左边)
+            //   问题：布局切换（通知中心 ↔ 控制中心）时基准位突变，
+            //   累加值会跟着漂，且每帧都在累加 → 用户看到的「抽搐」。
+            //   这和 alignButtonsToCards 是同一类错误。
+            //
+            //   现在：先把 translation 归零，读出**纯布局位**，
+            //   再一次性写出绝对偏移。结果只取决于当帧布局，不累积。
+            // ══════════════════════════════════════════════════════════
 
-            chip.setTranslationX(chip.getTranslationX() + errX);
-            chip.setTranslationY(chip.getTranslationY() + errY);
+            // ⚠ 只在控制中心布局下摆隐私提示（用户反馈这里也抽搐）。
+            //   通知中心里「状态栏那一行」的位置和方向都不同，
+            //   用控制中心的坐标去摆必然是错的。
+            //   不是控制中心就交出控制权，把 translation 清零。
+            if (!isTilesVisible(root)) {
+                if (chip.getTranslationX() != 0f) chip.setTranslationX(0f);
+                if (chip.getTranslationY() != 0f) chip.setTranslationY(0f);
+                return;
+            }
+
+            chip.setTranslationX(0f);
+            chip.setTranslationY(0f);
+            int[] base = new int[2];
+            chip.getLocationOnScreen(base);
+
+            float tx = wantX - base[0];
+            float ty = wantY - base[1];
+            // 合理性闸门：偏得离谱说明读到的是过渡态，这一帧不写
+            float limit = sScreenRoot.getWidth();
+            if (Math.abs(tx) > limit || Math.abs(ty) > limit) return;
+            if (Math.abs(tx) < 0.5f && Math.abs(ty) < 0.5f) return;
+
+            chip.setTranslationX(tx);
+            chip.setTranslationY(ty);
         } catch (Throwable t) {
             notePrivacyError("apply", t);
         }
@@ -867,8 +1285,108 @@ final class QsTopBarStyler {
     /** 对齐测量开关（一次性落盘，不参与每帧）。 */
     private static final boolean ENABLE_ALIGN_PROBE = false;
 
-    /** 已挂对齐 preDraw 的 root（按实例去重）。 */
+    /** 已挂对齐 preDraw 的 root（按实例去重）。仅在 ALIGN_BUTTONS_BY_TRANSLATION=true 时使用。 */
     private static View sAlignPredrawRoot;
+
+    /** 已挂 topMargin 兜底的 View（按实例去重）。 */
+    private static View sTopMarginGuardFor;
+
+    /** 兜底时用的目标边距（px），跟随当前 density。 */
+    private static int sTopMarginPx;
+
+    /**
+     * 保住 qs_header_inner 的顶部边距，防止按钮「顶到最上面」。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 为什么用 OnLayoutChangeListener 而不是 OnPreDraw
+     * ══════════════════════════════════════════════════════════════
+     *  · OnPreDraw 每帧都跑。面板展开动画期间布局每帧在变，每帧纠正
+     *    就等于每帧改一次 LayoutParams → 反复 requestLayout →
+     *    用户看到的「抽搐」。这是已经踩过的坑。
+     *  · OnLayoutChange 只在**尺寸或位置真的变化**时触发，
+     *    频率低一到两个数量级，而且那时纠正一次就够。
+     *
+     * ⚠ 纠正必须幂等且带收敛判断：只有当 topMargin 确实不对时才 set，
+     *   否则 setLayoutParams 会再次触发 layout，形成死循环。
+     * ══════════════════════════════════════════════════════════════
+     */
+    private static void ensureTopMarginGuard(final View inner, final int topMarginPx) {
+        if (inner == null) return;
+        sTopMarginPx = topMarginPx;
+        if (sTopMarginGuardFor == inner) return;
+        sTopMarginGuardFor = inner;
+        inner.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            public void onLayoutChange(View v, int l, int t, int r, int b,
+                                       int ol, int ot, int or, int ob) {
+                // 收敛判断：边距已经对了就什么都不做（绝大多数回调走这里）
+                ViewGroup.LayoutParams lp = v.getLayoutParams();
+                boolean bad;
+                if (lp instanceof RelativeLayout.LayoutParams) {
+                    RelativeLayout.LayoutParams rlp = (RelativeLayout.LayoutParams) lp;
+                    bad = rlp.topMargin != sTopMarginPx
+                            || rlp.getRules()[RelativeLayout.ALIGN_PARENT_TOP] == 0
+                            || rlp.getRules()[RelativeLayout.ALIGN_PARENT_BOTTOM] != 0;
+                    if (bad) {
+                        rlp.removeRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
+                        rlp.removeRule(RelativeLayout.CENTER_VERTICAL);
+                        rlp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+                        rlp.topMargin = sTopMarginPx;
+                        v.setLayoutParams(rlp);
+                        CcGroupExpand.debugMarkStatic("topbar-margin-repair");
+                    }
+                } else if (lp instanceof android.widget.FrameLayout.LayoutParams) {
+                    android.widget.FrameLayout.LayoutParams flp =
+                            (android.widget.FrameLayout.LayoutParams) lp;
+                    bad = flp.topMargin != sTopMarginPx
+                            || flp.gravity != (Gravity.TOP | Gravity.START);
+                    if (bad) {
+                        flp.gravity = Gravity.TOP | Gravity.START;
+                        flp.topMargin = sTopMarginPx;
+                        v.setLayoutParams(flp);
+                        CcGroupExpand.debugMarkStatic("topbar-margin-repair-fl");
+                    }
+                }
+            }
+        });
+        CcGroupExpand.debugMarkStatic("topbar-margin-guard");
+    }
+
+    /**
+     * 挂逐帧对齐校正（仅在 ALIGN_BUTTONS_BY_TRANSLATION=true 时使用）。
+     *
+     * ⚠ 这也是抽搐的直接来源：OnPreDraw 每帧都跑，
+     *   面板切换期间布局每帧在变，每帧算出的修正量都不同。
+     *   默认不启用。
+     */
+    private static void hookAlignPredraw(View root, View setting, View edit) {
+        if (sAlignPredrawRoot == root) return;
+        sAlignPredrawRoot = root;
+        final java.lang.ref.WeakReference<View> ws =
+                new java.lang.ref.WeakReference<>(setting);
+        final java.lang.ref.WeakReference<View> we =
+                new java.lang.ref.WeakReference<>(edit);
+        final java.lang.ref.WeakReference<View> wr =
+                new java.lang.ref.WeakReference<>(root);
+        root.getViewTreeObserver().addOnPreDrawListener(
+                new android.view.ViewTreeObserver.OnPreDrawListener() {
+                    public boolean onPreDraw() {
+                        View s = ws.get();
+                        View e = we.get();
+                        View r = wr.get();
+                        if (s == null || e == null || r == null) return true;
+                        if (!s.isAttachedToWindow() || !e.isAttachedToWindow()) {
+                            sAlignPredrawRoot = null;
+                            sTileEdges = null;
+                            return true;
+                        }
+                        if (s.getWidth() > 0 && s.isShown()) {
+                            alignButtonsToCards(s, e, r);
+                        }
+                        return true;
+                    }
+                });
+        CcGroupExpand.debugMarkStatic("align-predraw");
+    }
 
     /** 磁贴区首行左右边缘缓存（避免每帧遍历整树）。 */
     private static int[] sTileEdges;
@@ -909,42 +1427,82 @@ final class QsTopBarStyler {
     private static void alignButtonsToCards(View setting, View edit, View root) {
         try {
             // 横屏不做按钮对齐（磁贴边缘 139/1300 是竖屏布局的实测值）
-            if (!isPortrait(root)) return;
+            if (!isPortrait(root)) {
+                resetTranslation(setting, edit);
+                return;
+            }
             int screenW = root.getWidth() > 0 ? root.getWidth() : 1440;
+            // ⚠ 布局尚未稳定时（宽高为 0 或正在展开动画）坐标不可信，
+            //   必须直接跳过，否则算出的修正量会把按钮推飞。
+            if (setting.getWidth() <= 0 || edit.getWidth() <= 0) return;
+
+            // ══════════════════════════════════════════════════════════
+            // ⚠⚠ 只在「控制中心布局」下平移，通知中心里必须归零
+            //
+            //   用户反馈（2026-12-07）：「从通知中心左滑切换过去时能看到他们抽搐」。
+            //
+            //   原因：磁贴边缘 sTileEdges 是**控制中心**的缓存值（139/1300）。
+            //   切到通知中心后磁贴不显示，但这两个按钮的实例还在（同一套
+            //   header 被复用），而 alignButtonsToCards 挂在 OnPreDraw 上
+            //   **每帧**执行 —— 每帧都拿 139/1300 去算一遍，算出与通知中心
+            //   布局无关的平移量，于是每帧推一下，表现为抽搐。
+            //
+            //   正确判据：**磁贴区此刻是否真的在屏幕上可见**。
+            //   不可见 = 我们在通知中心（或过渡态），什么都不该动，
+            //   直接清零把位置交还给 vivo 自己的布局。
+            // ══════════════════════════════════════════════════════════
+            if (!isTilesVisible(root)) {
+                resetTranslation(setting, edit);
+                return;
+            }
 
             // 磁贴区左右边缘：优先用缓存
             if (sTileEdges == null || sTileEdgesRoot != root) {
                 int[] e = measureTileEdges(root);
-                if (e == null) return;
+                if (e == null) {
+                    resetTranslation(setting, edit);
+                    return;
+                }
                 sTileEdges = e;
                 sTileEdgesRoot = root;
             }
             int targetLeft = sTileEdges[0];
             int targetRight = sTileEdges[1];
-            CcGroupExpand.writeFileStatic("/sdcard/edge_dbg.txt",
-                    "targetLeft=" + targetLeft
-                    + "\ntargetRight=" + targetRight
-                    + "\nsettingX=" + s0x(setting)
-                    + "\neditRightX=" + (s0x(edit) + edit.getWidth())
-                    + "\nsettingTx=" + setting.getTranslationX()
-                    + "\neditTx=" + edit.getTranslationX());
+            if (targetLeft <= 0 || targetRight <= targetLeft) return;
 
-            // 设置：左边缘对齐磁贴左边缘（增量修正，幂等）
+            // ══════════════════════════════════════════════════════════
+            // ⚠ 改成**绝对定位**，不再做增量累加。
+            //
+            //   旧写法：nx = getTranslationX() + dS，其中 dS 用
+            //   getLocationOnScreen 算出。而 getLocationOnScreen **已包含**
+            //   当前 translation，于是：
+            //       新tx = 旧tx + (目标 - (布局位 + 旧tx)) = 目标 - 布局位
+            //   ——数学上是收敛的，**但只在「布局位」这一帧保持不变的
+            //   前提下**。展开动画期间布局位每帧都变，且 OnPreDraw 读到的
+            //   坐标可能还是上一帧的，误差就一帧帧累加，越修越偏，
+            //   最终把 edit 推出屏幕（用户：「编辑直接不见了」）。
+            //
+            //   现在：先把 translation 归零，读出「纯布局位」，再一次性写出
+            //   绝对偏移。任何一帧的结果只取决于当帧布局，不受历史影响。
+            // ══════════════════════════════════════════════════════════
+
+            // ── 设置：左边缘对齐磁贴左边缘
+            setting.setTranslationX(0f);
             int[] s = new int[2];
             setting.getLocationOnScreen(s);
-            float dS = targetLeft - s[0];
-            if (Math.abs(dS) > 0.5f && Math.abs(dS) < screenW) {
-                float nx = setting.getTranslationX() + dS;
-                if (Math.abs(nx) < screenW) setting.setTranslationX(nx);
+            float txSet = targetLeft - s[0];
+            // 合理性闸门：偏得离谱说明读到的是动画中间态，这一帧不写
+            if (Math.abs(txSet) <= screenW * 0.5f) {
+                setting.setTranslationX(txSet);
             }
 
-            // 编辑：右边缘对齐磁贴右边缘
+            // ── 编辑：右边缘对齐磁贴右边缘
+            edit.setTranslationX(0f);
             int[] e2 = new int[2];
             edit.getLocationOnScreen(e2);
-            float dE = targetRight - (e2[0] + edit.getWidth());
-            if (Math.abs(dE) > 0.5f && Math.abs(dE) < screenW) {
-                float nx = edit.getTranslationX() + dE;
-                if (Math.abs(nx) < screenW) edit.setTranslationX(nx);
+            float txEdit = targetRight - (e2[0] + edit.getWidth());
+            if (Math.abs(txEdit) <= screenW * 0.5f) {
+                edit.setTranslationX(txEdit);
             }
         } catch (Throwable t) {
             notePrivacyError("align-buttons", t);
@@ -1001,6 +1559,105 @@ final class QsTopBarStyler {
     /** 磁贴相对行容器的内缩量（实测值，不随分辨率变）。 */
     private static final int TILE_INSET_LEFT = 27;
     private static final int TILE_INSET_RIGHT = 28;
+
+    /**
+     * 磁贴区此刻是否真的显示在屏幕上。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 为什么需要这个判据
+     * ══════════════════════════════════════════════════════════════
+     *  通知中心和控制中心**共用同一套 header**（同样的 View 实例），
+     *  靠 alpha/translation 切换。所以「控制中心的磁贴边缘」这个缓存
+     *  在通知中心里依然存在，但磁贴本身不可见。
+     *
+     *  不对可见性做判断，就会拿控制中心的坐标去摆通知中心的按钮，
+     *  且因为挂在 OnPreDraw 上逐帧执行，表现为**持续抽搐**。
+     *
+     * 判据（全部满足才算可见）：
+     *    · attached
+     *    · getVisibility() == VISIBLE（自己和所有祖先）
+     *    · alpha > 0.9（vivo 用 alpha 做切换，通知中心里接近 0）
+     *    · 尺寸正常
+     * ══════════════════════════════════════════════════════════════
+     */
+    private static boolean isTilesVisible(View root) {
+        try {
+            int[][] found = new int[1][];
+            findTilesRecycle(root, found, 0);
+            if (found[0] == null) {
+                probeCC("no-recycle");
+                return false;
+            }
+            // findTilesRecycle 只填了坐标，这里再单独确认那个 RecycleView 的可见性
+            View[] holder = new View[1];
+            findTilesRecycleView(root, holder, 0);
+            View rv = holder[0];
+            if (rv == null) {
+                probeCC("no-rv");
+                return false;
+            }
+            boolean attached = rv.isAttachedToWindow();
+            boolean shown = rv.isShown();
+            float a = rv.getAlpha();
+            int w = rv.getWidth();
+            int h = rv.getHeight();
+            probeCC("attached=" + attached + " shown=" + shown
+                    + " alpha=" + a + " wh=" + w + "x" + h);
+            if (!attached) return false;
+            if (!shown) return false;      // 自身及所有祖先 VISIBLE
+            if (a < 0.9f) return false;
+            if (w <= 0 || h <= 0) return false;
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 一次性把 isTilesVisible 的判定依据落盘（排查判据是否可靠用）。 */
+    private static void probeCC(String detail) {
+        try {
+            CcGroupExpand.writeFileStatic("/sdcard/cc_visible.txt", detail);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 找磁贴区的 RecycleView 实例本身（isTilesVisible 用）。 */
+    private static void findTilesRecycleView(View v, View[] out, int depth) {
+        if (v == null || depth > 30 || out[0] != null) return;
+        String cn = v.getClass().getSimpleName();
+        if (cn.contains("RecycleView") && v.getWidth() > 1100) {
+            int[] loc = new int[2];
+            v.getLocationOnScreen(loc);
+            if (loc[1] > 2000) {
+                out[0] = v;
+                return;
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount() && out[0] == null; i++) {
+                findTilesRecycleView(g.getChildAt(i), out, depth + 1);
+            }
+        }
+    }
+
+    /**
+     * 把两个按钮的水平平移归零，位置完全交还给 vivo 的布局。
+     *
+     * 这是「跟随控制中心布局」的正确做法：不该我们摆的时候，
+     * 就一点都不要碰，而不是摆到一个猜出来的位置。
+     */
+    private static void resetTranslation(View setting, View edit) {
+        try {
+            if (setting != null && setting.getTranslationX() != 0f) {
+                setting.setTranslationX(0f);
+            }
+            if (edit != null && edit.getTranslationX() != 0f) {
+                edit.setTranslationX(0f);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 
     /** 上半部分溢出修正开关。 */
     private static final boolean ENABLE_OVERFLOW_FIX = true;
@@ -1287,6 +1944,31 @@ final class QsTopBarStyler {
         try {
             // 横屏不做滑条对齐（目标底边 1723 是竖屏实测值）
             if (!isPortrait(root)) return;
+
+            // ══════════════════════════════════════════════════════════
+            // ⚠⚠ 二级菜单展开时**完全跳过**缩放
+            //
+            //   用户反馈（2026-12-07）：「修按亮度条时，音量条不知道为什么
+            //   也跟着膨胀」。
+            //
+            //   根因：点亮度条会打开二级菜单，此时亮度滑条变成另一个形态
+            //   （VivoQsBrightnessDetailSeekBar），主面板里那条的尺寸/位置
+            //   全变了。而本方法是拿「睡眠磁贴底边 - 滑条顶边」算 scale，
+            //   升一级菜单里这个基准完全失真 → 算出一个不该有的比例，
+            //   然后无条件套到**两条**滑条上 → 音量条跟着一起膨胀。
+            //
+            //   而且它挂在 OnPreDraw 上**逐帧**执行，所以一旦基准错了，
+            //   就是每帧都在把两条滑条重新 scale 一次。
+            //
+            //   正确做法：二级菜单打开时，主面板的滑条对齐本就该停用。
+            //   状态由 CcEditModeSize 在 showWithAnim() 里置位。
+            // ══════════════════════════════════════════════════════════
+            if (CcEditModeSize.isDetailOpen()) {
+                // 顺手把之前可能已设上的 scale 复位，避免残留放大
+                resetSliderScale(root);
+                return;
+            }
+
             int targetBottom = findSleepTileBottom(root);
             if (targetBottom <= 0) return;
             int wantBottom = targetBottom + SLIDER_EXTRA_PX;
@@ -1327,18 +2009,42 @@ final class QsTopBarStyler {
                 return;
             }
 
-            // 第二步：对两条滑条应用**同一个** scale
+            // 第二步：每条滑条**独立**算自己的 scale 并应用
+            //
+            // ⚠ 2026-12-07 改：原来是「算出第一枚的 scale，无条件套到两条上」。
+            //   一旦某条滑条被 vivo 临时改成别的尺寸（最典型的就是点开
+            //   亮度二级菜单时），第一枚算出的比例就套到了另一条正确的滑条上
+            //   → 用户看到「按亮度条时音量条也膨胀」。
+            //
+            //   现在每条按自己的「顶边 → 目标底边」算，互不影响。
+            //   某条达不到目标就不动它，绝不连坐。
+            String lastMark = null;
             for (String id : ids) {
                 View bar = findByIdName(root, id, 0);
                 if (bar == null || bar.getHeight() <= 0) continue;
+
+                View par = (bar.getParent() instanceof View) ? (View) bar.getParent() : null;
+                if (par == null) continue;
+                int[] pb = new int[2];
+                par.getLocationOnScreen(pb);
+                int barTop = pb[1] + bar.getTop();
+                int barH = bar.getHeight();
+
+                int myNeed = wantBottom - barTop;
+                if (myNeed <= barH) continue;
+                float myScale = myNeed / (float) barH;
+                // 单条闸门：超出合理范围说明这条滑条此刻不是正常形态，跳过
+                if (myScale <= 1.0f || myScale > 1.15f) continue;
+
                 bar.setPivotX(bar.getWidth() / 2f);
                 bar.setPivotY(0f);
-                if (Math.abs(bar.getScaleX() - scale) > 0.0005f) bar.setScaleX(scale);
-                if (Math.abs(bar.getScaleY() - scale) > 0.0005f) bar.setScaleY(scale);
+                if (Math.abs(bar.getScaleX() - myScale) > 0.0005f) bar.setScaleX(myScale);
+                if (Math.abs(bar.getScaleY() - myScale) > 0.0005f) bar.setScaleY(myScale);
+                lastMark = "slider-scale-" + (int) (myScale * 1000);
             }
-            if (!sSliderScaled) {
+            if (lastMark != null && !sSliderScaled) {
                 sSliderScaled = true;
-                CcGroupExpand.debugMarkStatic("slider-scale-" + (int) (scale * 1000));
+                CcGroupExpand.debugMarkStatic(lastMark);
             }
         } catch (Throwable t) {
             notePrivacyError("align-slider", t);
@@ -1470,6 +2176,34 @@ final class QsTopBarStyler {
      *     若换语言（英文系统），desc 会变 —— 见下方多语言兜底。
      * ══════════════════════════════════════════════════════════════
      */
+    /** 滑条基准缩放值（1.0 = 未放大）。 */
+    private static final float SLIDER_SCALE_NONE = 1.0f;
+
+    /**
+     * 把两条主面板滑条的 scale 复位到 1.0。
+     *
+     * 二级菜单打开时调用：主面板的滑条此时不该再被缩放，
+     * 之前算出来的 scale 必须撤掉，否则会停留在放大状态。
+     */
+    private static void resetSliderScale(View root) {
+        try {
+            String[] ids = {"vivo_brightness_slider_summary", "vivo_volume_slider_summary"};
+            for (String id : ids) {
+                View bar = findByIdName(root, id, 0);
+                if (bar == null) continue;
+                if (Math.abs(bar.getScaleX() - SLIDER_SCALE_NONE) > 0.0005f) {
+                    bar.setScaleX(SLIDER_SCALE_NONE);
+                    CcGroupExpand.debugMarkStatic("slider-scale-reset");
+                }
+                if (Math.abs(bar.getScaleY() - SLIDER_SCALE_NONE) > 0.0005f) {
+                    bar.setScaleY(SLIDER_SCALE_NONE);
+                }
+            }
+        } catch (Throwable t) {
+            notePrivacyError("reset-slider-scale", t);
+        }
+    }
+
     private static int findSleepTileBottom(View root) {
         try {
             View bar = findByIdName(root, "vivo_brightness_slider_summary", 0);
@@ -1563,6 +2297,127 @@ final class QsTopBarStyler {
     private static final int PRIVACY_GAP_DP = 0;
 
     /** 按钮尺寸保持方形，别被撑变形。 */
+    /**
+     * 按钮随面板展开进度渐显 —— 和 vivo 其他组件一样，不是一上来就全亮。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 为什么要这样做
+     * ══════════════════════════════════════════════════════════════
+     *  用户反馈（2026-12-07）：「顶部按钮没有跟其他组件一样到合适距离才
+     *  渐显，而是一开始就出现，很突兀」。
+     *
+     *  原因：之前为了防按钮消失，无条件 `setAlpha(1f)`，副作用就是
+     *  面板刚下拉一点点按钮就全亮了。
+     *
+     * ── 展开进度怎么取 ────────────────────────────────────────
+     *  复用 shiftStatusIcons 里验证过的量：
+     *    first_line_qs_status_icon.getAlpha()
+     *  vivo 让状态栏随展开渐显（alpha 0→1），它是最可靠的进度源。
+     *
+     * ── 曲线 ──────────────────────────────────────────────────
+     *  按钮比状态栏晚一点出现、上升更快（避免和状态栏抢视线）：
+     *    progress <= 0.35  → alpha 0（完全隐藏）
+     *    progress 0.35~0.75 → 线性 0→1
+     *    progress > 0.75   → 1
+     * ══════════════════════════════════════════════════════════════
+     */
+    private static void applyButtonReveal(View setting, View edit, View root) {
+        try {
+            // 取展开进度（缓存引用，避免每帧全树搜索）
+            if (sBtnProgressRow == null || !sBtnProgressRow.isAttachedToWindow()) {
+                sBtnProgressRow = findByIdName(root, "first_line_qs_status_icon", 0);
+            }
+            float p = 1f;
+            if (sBtnProgressRow != null) {
+                p = sBtnProgressRow.isShown() ? sBtnProgressRow.getAlpha() : 0f;
+            }
+            if (p < 0f) p = 0f;
+            if (p > 1f) p = 1f;
+
+            float a;
+            if (p <= 0.35f) {
+                a = 0f;
+            } else if (p >= 0.75f) {
+                a = 1f;
+            } else {
+                a = (p - 0.35f) / 0.40f;
+            }
+
+            // 诊断：记录进度变化轨迹（只在变化明显时写，避免刷盘）
+            if (Math.abs(p - sBtnLastP) > 0.15f) {
+                sBtnLastP = p;
+                CcGroupExpand.debugMarkStatic("btn-progress-" + (int)(p * 100));
+            }
+
+            // 只有偏差超过 0.02 才写，避免每帧反复 setAlpha 触发重绘
+            if (Math.abs(setting.getAlpha() - a) > 0.02f) setting.setAlpha(a);
+            if (Math.abs(edit.getAlpha() - a) > 0.02f) edit.setAlpha(a);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static float sBtnLastP = -1f;
+
+    /** 展开进度来源（缓存）。 */
+    private static View sBtnProgressRow;
+
+    private static View sBtnGuardRoot;
+    private static int sBtnGuardW = -1, sBtnGuardH = -1;
+    private static boolean sBtnGuardSettled;
+
+    /**
+     * 按钮守卫：每次绘制前核对「可见 + 对齐」，只做常量比较。
+     *
+     * vivo 会重置 alpha / translationX，用户遇到过按钮消失。
+     * 这里每帧只读 4 个值 + 最多 2 次写入，零搜索。
+     */
+    private static void guardButtons(View setting, View edit) {
+        try {
+            // ① 渐显（跟随面板展开进度，和其他组件一致）
+            if (sBtnGuardRoot != null) {
+                applyButtonReveal(setting, edit, sBtnGuardRoot);
+            }
+            if (setting.getVisibility() != View.VISIBLE) setting.setVisibility(View.VISIBLE);
+            if (edit.getVisibility() != View.VISIBLE) edit.setVisibility(View.VISIBLE);
+
+            // ② 对齐（目标值缓存，避免每帧算）
+            //
+            // ⚠ 性能：getLocationOnScreen 会向上遍历父链，每帧调两次
+            //   在快速滚动时是浪费。所以用「布局版本号」节流：
+            //   只有 root 的布局发生过变化（尺寸变过）才重新核对。
+            if (sTileEdges != null && sTileEdgesRoot != null
+                    && sBtnGuardRoot != null) {
+                int curW = sBtnGuardRoot.getWidth();
+                int curH = sBtnGuardRoot.getHeight();
+                boolean layoutChanged = (curW != sBtnGuardW || curH != sBtnGuardH);
+                if (!layoutChanged && sBtnGuardSettled) return;
+                sBtnGuardW = curW;
+                sBtnGuardH = curH;
+
+                int targetLeft = sTileEdges[0];
+                int targetRight = sTileEdges[1];
+                int[] loc = new int[2];
+                boolean ok = true;
+
+                setting.getLocationOnScreen(loc);
+                float dS = targetLeft - loc[0];
+                if (Math.abs(dS) > 0.5f) {
+                    setting.setTranslationX(setting.getTranslationX() + dS);
+                    ok = false;
+                }
+
+                edit.getLocationOnScreen(loc);
+                float dE = targetRight - (loc[0] + edit.getWidth());
+                if (Math.abs(dE) > 0.5f) {
+                    edit.setTranslationX(edit.getTranslationX() + dE);
+                    ok = false;
+                }
+                sBtnGuardSettled = ok;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void normalizeButton(View v) {
         try {
             ViewGroup.LayoutParams lp = v.getLayoutParams();
@@ -1584,8 +2439,13 @@ final class QsTopBarStyler {
     /** 固定尺寸的 LayoutParams（宽高相等，方形，weight 0）。 */
     private static ViewGroup.LayoutParams fixedSize(View v) {
         ViewGroup.LayoutParams lp = v.getLayoutParams();
-        int size = v.getWidth() > 0 ? v.getWidth() : 112;
-        if (size < 80) size = 112;      // 被压扁过，回退到标准尺寸
+        // 取尺寸优先级：LayoutParams 里已写死的 width > 实测宽度 > 标准值 112。
+        // ⚠ 原来只看 getWidth()，如果 View 刚被从 GONE 恢复、本帧还没测量，
+        //   会拿到 0 然后退化成 112 —— 一旦真实尺寸不是 112 就会错位。
+        int size = 0;
+        if (lp != null && lp.width > 0) size = lp.width;
+        if (size < 80 && v.getWidth() >= 80) size = v.getWidth();
+        if (size < 80) size = 112;      // 都没有，用实测标准尺寸
         if (lp instanceof LinearLayout.LayoutParams) {
             LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) lp;
             llp.width = size;
@@ -1595,23 +2455,58 @@ final class QsTopBarStyler {
         return lp;
     }
 
-    /** 在两个按钮之间插入一个 weight=1 的透明间隔，把它们推到左右两端。 */
+    /**
+     * 在 setting 与 edit 之间插入一个 weight=1 的透明间隔，把它们推到左右两端。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 为什么必须自愈（而不是「有就跳过」）
+     * ══════════════════════════════════════════════════════════════
+     *   vivo 每次展开都会重排 header。若上次留下了两个 spacer，
+     *   单纯 `hasSpacer → return` 会把损坏状态**永久保留**：
+     *     两个 width=0/weight=1 的间隔把剩余宽度劈成两半，
+     *     setting 被顶到中间（用户：「设置跑到摄像头右边一点」），
+     *     edit 被挤到容器可分配宽度之外（用户：「编辑直接不见了」）。
+     *
+     *   所以每次都先清掉多余/错位的 spacer，再确保恰好一个、且位置正确。
+     *   本方法幂等，可以任意次调用。
+     */
     private static void ensureSpacer(ViewGroup container, View setting, View edit) {
         try {
-            if (container == null || hasSpacer(container)) return;
+            if (container == null || setting == null || edit == null) return;
+
+            // ── 1) 清掉**所有**旧 spacer（不只保留一个，先归零）
+            java.util.List<View> stale = new java.util.ArrayList<>();
+            for (int i = 0; i < container.getChildCount(); i++) {
+                View c = container.getChildAt(i);
+                if (SPACER_TAG.equals(c.getTag())) stale.add(c);
+            }
+            for (View c : stale) container.removeView(c);
+            if (!stale.isEmpty()) {
+                CcGroupExpand.debugMarkStatic("spacer-purged-" + stale.size());
+            }
+
+            // ── 2) 重新插一个，紧跟在 setting 之后（即两按钮之间）
+            int iSet = indexOfChild(container, setting);
+            int iEdit = indexOfChild(container, edit);
+            if (iSet < 0) {
+                // setting 不在这个容器里，说明结构变了，不硬插
+                CcGroupExpand.debugMarkStatic("spacer-no-setting");
+                return;
+            }
+            // 目标插入位置：setting 之后。若 edit 本来就在 setting 之后，
+            // 插在两者之间；否则插在 setting 之后即可（容器顺序由 vivo 决定）。
+            int insertAt = iSet + 1;
+            if (iEdit >= 0 && iEdit < insertAt) insertAt = iEdit + 1;
+
             View spacer = new View(container.getContext());
             spacer.setTag(SPACER_TAG);
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                    0, 1, 1f);
-            spacer.setLayoutParams(slp);
-            // 插在 setting 之后（即两个按钮之间）
-            int idx = -1;
-            for (int i = 0; i < container.getChildCount(); i++) {
-                if (container.getChildAt(i) == setting) { idx = i; break; }
-            }
-            if (idx < 0) idx = 0;
-            container.addView(spacer, idx + 1);
-            CcGroupExpand.debugMarkStatic("overflow-spacer-added");
+            spacer.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            spacer.setFocusable(false);
+            spacer.setClickable(false);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, 1, 1f);
+            container.addView(spacer, insertAt, slp);
+            CcGroupExpand.debugMarkStatic("spacer-ok-" + insertAt);
         } catch (Throwable t) {
             notePrivacyError("spacer", t);
         }

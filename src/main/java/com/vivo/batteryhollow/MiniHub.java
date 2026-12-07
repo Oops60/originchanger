@@ -128,31 +128,34 @@ final class MiniHub {
         try {
             StringBuilder sb = new StringBuilder();
             String[] names = {
-                    "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectLinearLayout",
-                    "com.vivo.systemuiplugin.systemui.qs.ui.VivoThreeLayerMaterialParams",
-                    "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectFrameLayout"
+                    "com.vivo.systemuiplugin.systemui.qs.utils.QSVLiquidSpringAnimationHelper",
+                    "com.vivo.systemuiplugin.systemui.qs.tileimpl.os7.QSVLiquidSpringAnimationConfig"
             };
             for (String n : names) {
                 sb.append("=== ").append(n).append(" ===\n");
                 try {
                     Class<?> c = Class.forName(n, false, pluginCl);
                     sb.append("  super=").append(c.getSuperclass()).append('\n');
-                    for (java.lang.reflect.Constructor<?> ctor : c.getDeclaredConstructors()) {
-                        sb.append("  ctor ").append(ctor.toGenericString()).append('\n');
+                    for (java.lang.reflect.Constructor<?> ct : c.getDeclaredConstructors()) {
+                        sb.append("  ctor ").append(ct.toGenericString()).append('\n');
                     }
                     for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
-                        if (java.lang.reflect.Modifier.isPublic(m.getModifiers())) {
+                        String mn = m.getName();
+                        if (true) {
                             sb.append("  m ").append(m.toGenericString()).append('\n');
                         }
+                    }
+                    for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                        sb.append("  f ").append(f.toGenericString()).append('\n');
                     }
                 } catch (Throwable t) {
                     sb.append("  FAIL: ").append(t).append('\n');
                 }
             }
-            CcGroupExpand.writeFileStatic("/sdcard/glass_api.txt", sb.toString());
-            CcGroupExpand.debugMarkStatic("glass-api-probed");
+            CcGroupExpand.writeFileStatic("/sdcard/spring_api.txt", sb.toString());
+            CcGroupExpand.debugMarkStatic("spring-api-probed");
         } catch (Throwable t) {
-            CcGroupExpand.debugMarkStatic("glass-api-fail");
+            CcGroupExpand.debugMarkStatic("spring-api-fail");
         }
     }
 
@@ -1294,23 +1297,32 @@ final class MiniHub {
             }
         });
 
-        // ── 长按：放大效果（用户要求）──────────────────────
-        //   按住时放大 → 松开回弹。不弹任何菜单。
-        card.setOnLongClickListener(new View.OnLongClickListener() {
-            public boolean onLongClick(View v) {
-                v.animate().scaleX(1.06f).scaleY(1.06f).setDuration(140).start();
-                return false;   // 返回 false 让后续的 touch up 能结束，不消费事件
-            }
-        });
-        // 松手 / 取消时弹回
+        // ── 按下放大（用户要求：和 vivo 原生一样「按下立即响应」）────
+        //
+        // ⚠ 不能用 onLongClick：那要等系统判定 500ms，
+        //   用户反馈「要按很久才放大」就是这个原因。
+        //   改为 ACTION_DOWN 立即放大，ACTION_UP/CANCEL 回弹。
+        //
+        // 参数对齐 vivo 的 QSVLiquidSpringAnimationHelper：
+        //   按下 1.06 / 120ms Decelerate，回弹 Overshoot
         card.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, android.view.MotionEvent e) {
                 int a = e.getActionMasked();
-                if (a == android.view.MotionEvent.ACTION_UP
+                if (a == android.view.MotionEvent.ACTION_DOWN) {
+                    v.animate().cancel();
+                    v.animate().scaleX(1.06f).scaleY(1.06f)
+                            .setDuration(120L)
+                            .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                            .start();
+                } else if (a == android.view.MotionEvent.ACTION_UP
                         || a == android.view.MotionEvent.ACTION_CANCEL) {
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(160).start();
+                    v.animate().cancel();
+                    v.animate().scaleX(1f).scaleY(1f)
+                            .setDuration(160L)
+                            .setInterpolator(new android.view.animation.OvershootInterpolator(1.2f))
+                            .start();
                 }
-                return false;   // 不拦截，让 click 正常触发
+                return false;   // 不拦截，click 正常触发
             }
         });
         return card;

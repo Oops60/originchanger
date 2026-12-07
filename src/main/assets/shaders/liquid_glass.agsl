@@ -1,0 +1,143 @@
+//
+// OriginChanger —— 液态玻璃折射 AGSL（文档版）
+//
+// ⚠⚠ 这个文件是**文档**，不参与构建。
+//     实际执行的是 LiquidGlassRenderer.java 里的 SHADER 常量（内联）。
+//     原因：本项目两个构建体系都不认 src/main/assets：
+//       · build.ps1 只打包根目录 assets/
+//       · Gradle   sourceSets 未配 assets.srcDirs，默认读 app/src/main/assets
+//     放文件会静默丢 shader（运行时才失败，没有编译期报错）。
+//     改公式时，这里和 SHADER 常量**必须同步**。
+//
+// ════════════════════════════════════════════════════════════════════
+// 公式来源：Glasmio 与 vivo 是同一套（已逐项核对）
+// ════════════════════════════════════════════════════════════════════
+//  ① Glasmio  glasmio-glass/.../optics/NativeGlassRefraction.kt:7-27
+//        u = clamp(-d * invH, 0, 1)
+//        offset = A * (1 - sqrt(u * (2 - u)))
+//  ② vivo 真液态玻璃  com.vivo.fastrenderengine.C.o（反编译还原）
+//        见 D:\rom\vivo_liquid_glass.agsl
+//        d = circleMap(1 - (-sdf)/range) * intensity
+//        circleMap(x) = 1 - sqrt(1 - x*x)
+//
+//  等价性证明：令 u = p/H（p = -d），x = 1 - u
+//     1 - sqrt(u(2-u)) = 1 - sqrt(1 - (1-u)^2) = 1 - sqrt(1 - x^2) = circleMap(x)
+//  两者都是「半径 H 的四分之一圆柱凸面」截面。
+//  Glasmio 版有 SDF 场预计算，性能更好，故采用。
+//
+// ════════════════════════════════════════════════════════════════════
+// 背景从哪来（这是整个方案的命门）
+// ════════════════════════════════════════════════════════════════════
+//  Android 框架**没有** backdrop 采样能力（android-37.1/android.jar 实证）：
+//    RenderEffect.createRuntimeShaderEffect(RuntimeShader, String)
+//        —— 只有两个参数，没有背景来源入口
+//    View.setRenderEffect(RenderEffect) —— 唯一 GPU 入口，无 backdrop 语义
+//    RuntimeShader 输入必须显式给：setInputShader / setInputBuffer / ...
+//
+//  → 背景由 LiquidGlassRenderer.backdrop() **自绘一次** Bitmap，
+//    再经 BitmapShader 喂进 uBackdropImage。
+//  → 这不是妥协：vivo 在 Java 层做的是同一件事
+//    （com.vivo.fastrenderengine.C.o:582-587 实证）：
+//        Bitmap.createBitmap() → eraseColor(color)
+//        → new BitmapShader(...) → setInputShader("uBackdropImage", ...)
+//    真实画面由 native 侧填入，Java 可见代码只给了纯色。
+//
+// ════════════════════════════════════════════════════════════════════
+// 与 vivo 版的两处有意差异
+// ════════════════════════════════════════════════════════════════════
+//  · SDF 用标准圆角矩形（Glasmio 的 5 次多项式修正是 iOS supercircle，
+//    在 300dp 高的菜单上肉眼差别可忽略，先求真值再求细节）
+//  · 去掉 vivo 的多形状 SDF 布尔运算（uRect1..3 + sdgSMin）——
+//    目标容器本身就是单个圆角矩形
+//
+// ════════════════════════════════════════════════════════════════════
+// AGSL 兼容性注意（踩过就静默失败，没有编译期报错）
+// ════════════════════════════════════════════════════════════════════
+//  · 必须单出口：不要在 main 里 if(...) return，否则 eval() 的作用域
+//    在部分路径不可见，渲染边界会不一致。这里统一算完再返回。
+//  · 不要 normalize(0)：AGSL 下行为未定义，必须自己判 length。
+//  · 不用三目运算符做向量选择，改 if/else 更稳。
+//  · 全文件必须纯 ASCII —— 注释里也别写中文。
+//
+
+uniform shader uBackdropImage;      // 背景（自绘 Bitmap → BitmapShader）
+uniform float2 uSize;               // 容器尺寸 px
+uniform float  uDensity;            // 屏幕 density
+uniform float  uRadius;             // 圆角半径 px
+uniform float  uRefractionHeight;   // 折射影响高度 H（px），越大光晕越宽
+uniform float  uRefractionAmount;   // 折射位移量 A（px，负值=向外弯曲）
+uniform float  uDispersion;         // 色散强度（0 = 关闭，省 2 次采样）
+uniform float  uEdgeHighlight;      // 边缘高光强度
+uniform float4 uTintColor;          // 玻璃底色（rgba）
+
+const float E = 1e-4;
+
+// 圆角矩形 SDF（内部为负，外部为正），与 Glasmio GlassSdf.kt 同符号约定
+float sdRoundedBox(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - halfSize + r;
+    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// SDF 梯度（指向外侧，长度归一化）—— 决定折射方向
+float2 sdGradient(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - halfSize + r;
+    float2 g;
+    if (q.x >= 0.0 || q.y >= 0.0) {
+        g = sign(p) * (max(q, float2(0.0)) + E);
+    } else {
+        g = sign(p) * (float2(step(q.y, q.x), step(q.x, q.y)) + E);
+    }
+    float len = length(g);
+    float2 outG = float2(0.0, -1.0);
+    if (len > E) {
+        outG = g / len;
+    }
+    return outG;
+}
+
+// 核心折射位移（Glasmio 公式，与 vivo circleMap 等价）
+float refractionOffset(float sdf, float height, float amount) {
+    float u = clamp(-sdf / max(height, E), 0.0, 1.0);
+    return amount * (1.0 - sqrt(clamp(u * (2.0 - u), 0.0, 1.0)));
+}
+
+half4 main(float2 fragCoord) {
+    float2 halfSize = uSize * 0.5;
+    float2 p = fragCoord - halfSize;
+    float sdf  = sdRoundedBox(p, halfSize, uRadius);
+    float2 nrm = sdGradient(p, halfSize, uRadius);
+    float alpha = uTintColor.a;
+
+    float offset = refractionOffset(sdf, uRefractionHeight, uRefractionAmount);
+    float corner = (p.x * p.y) / max(halfSize.x * halfSize.y, E);
+    float disp = uDispersion * corner;
+    float rOff = refractionOffset(sdf, uRefractionHeight * (1.0 + disp * 0.03),
+                                  uRefractionAmount * (1.0 + disp * 0.06));
+    float bOff = refractionOffset(sdf, uRefractionHeight * (1.0 - disp * 0.03),
+                                  uRefractionAmount * (1.0 - disp * 0.06));
+    float2 cR = fragCoord + nrm * rOff;
+    float2 cG = fragCoord + nrm * offset;
+    float2 cB = fragCoord + nrm * bOff;
+    half4 col;
+    if (uDispersion > 0.5) {
+        col = half4(uBackdropImage.eval(cR).r,
+                    uBackdropImage.eval(cG).g,
+                    uBackdropImage.eval(cB).b,
+                    alpha);
+    } else {
+        half4 s = uBackdropImage.eval(cG);
+        col = half4(s.r, s.g, s.b, alpha);
+    }
+
+    col.rgb = mix(col.rgb, uTintColor.rgb, alpha * 0.35);
+
+    float band = 1.5 * uDensity;
+    float w = 1.0 - smoothstep(0.0, band, abs(sdf));
+    float2 lightDir = float2(-0.5145, -0.8575);
+    float facing = clamp(dot(nrm, lightDir) * 0.5 + 0.5, 0.0, 1.0);
+    col.rgb += w * facing * uEdgeHighlight * 0.45;
+
+    float shapeA = clamp(-sdf + 0.5, 0.0, 1.0);
+    col.a = col.a * shapeA;
+    return col;
+}
