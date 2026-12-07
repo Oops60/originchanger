@@ -5,6 +5,65 @@
 
 ---
 
+## ⚠️ 零、App 界面已经存在，不要另起炉灶
+
+**桌面图标打开的是 `SettingsActivity`，一个 Glassmio（Compose）四 Tab 设置页。
+源码在 `src/main/kotlin/com/vivo/batteryhollow/SettingsActivity.kt`。**
+
+> 🔴 **它是 Kotlin，不在 `src/main/java/` 下。**
+> 只 `grep`/`find` `*.java` 会看不到它，从而误以为"页面不存在"。
+> 2026-12-07 已经因为这个问题误判过一次，另写了
+> `MiniHubLayoutActivity` 顶掉了桌面入口。
+
+### 想加新的设置项 / 页面，改这里
+
+| 需求 | 改哪里 |
+|---|---|
+| 加一个 Tab | `SettingsActivity.kt` 的 `enum class Tab`（需要 `SfSymbol` 图标） |
+| 给某个 Tab 加条目 | 对应的 `xxxItems()`（`LazyListScope` 扩展函数） |
+| 加开关 | `GlasmioSwitchPreference`（记得回写状态并持久化） |
+| 加可点击行 | `GlasmioListRow(title, subtitle, systemName, onClick = ...)` |
+
+**不要**新建 Activity 当入口、不要用 `LinearLayout`/`TextView` 手撸页面。
+现有 `MiniHubLayoutActivity` / `RepairActivity` 是历史遗留（后者在设置页里以「运行自愈」进入），
+新功能一律做成设置页里的 Tab 或条目。
+
+### 两个构建系统，共用同一份源码
+
+| 构建 | 产物 | 用途 |
+|---|---|---|
+| `build.ps1` | `out/BatteryHollow.apk`（~0.2 MB） | 只含 Xposed 模块代码，日常调试快速 |
+| `tools/build-and-install.ps1` | `out/OriginChanger.apk`（~6.3 MB） | **含设置页的完整 APK**，用这个才有 UI |
+
+`app/build.gradle.kts` 指向 `../src/main/java`、`../src/main/kotlin`、`../res`、
+`../AndroidManifest.xml` —— **源码只有一份，不要复制到 `app/src/` 下**。
+
+**新增的 Java 类放到 `src/main/java/com/vivo/batteryhollow/`**，两个构建都会带上。
+
+### 构建陷阱
+
+- **R8 增量构建不会重跑 keep 规则**，可能导致 `SettingsActivity` 被裁掉、点桌面图标直接闪退
+  （`ClassNotFoundException`）。遇到就加 `--rerun-tasks`。
+- APK 里的 `assets/glasmio/sfcompose/*.sfc` **必须是 STORED（不压缩）**，
+  否则 `AssetManager.ACCESS_RANDOM` 寻址失败，所有 SF Symbols 图标静默消失。
+- 裁剪 sfcompose 时必须保留 `symbols/index.json`、`symbols/resource-selection.json.sfgz`、
+  `symbols/zzz.json`，丢了图标也全不显示。见 `tools/trim_sfcompose.py`。
+
+---
+
+### 怎么确认你装的 APK 带不带界面
+
+```bash
+# 带 UI：6 MB 左右，dex 里能找到 SettingsActivity
+adb -s <dev> shell "sh /data/local/tmp/ksu-root.sh 'ls -l /data/app/*/com.vivo.batteryhollow*/base.apk'"
+
+# 不带 UI：0.2 MB（build.ps1 的产物）
+```
+
+装错版本的表现：桌面图标点了没反应或闪退。
+
+---
+
 ## ⚠️ 一、这台设备是临时 root，`su` 不可用
 
 目标设备 **iQOO 15（V2505A / PD2505，Android 17 / SDK 37）**，

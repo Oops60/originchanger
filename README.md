@@ -11,6 +11,32 @@ Android 17）的系统 UI 做定制增强。模块是**合并模块**：早期�
 （com.vivo.batteryhollow）与已并入的网络卡片四组件（原 qscard）能力、以及
 HyperChanger 控制中心玻璃移植，统一以 **OriginChanger** 对外发布。
 
+## App 设置界面
+
+模块自带一个由 [Glassmio](https://github.com/NEORUAA/Glasmio)（iOS 27
+Liquid Glass 风格的 Compose UI 库）实现的多 Tab 设置页，桌面图标打开的就是它：
+
+```
+src/main/kotlin/com/vivo/batteryhollow/SettingsActivity.kt
+```
+
+> ⚠️ 注意它在 **`src/main/kotlin/`** 下，不是 `src/main/java/`。
+> 新增设置项请改这个文件（详见 [AGENTS.md](AGENTS.md) 第零节），
+> 不要另起 Activity 或手撸 `LinearLayout` 页面。
+
+当前四个 Tab：**外观 / 控制中心 / 二级菜单 / 状态 / 关于**。
+其中「二级菜单」可编辑连接中心展开后的 7 个槽位（排序 + 开关），
+改动通过 `/sdcard/originchanger/minihub.txt` 与 SystemUI 进程同步。
+
+包含设置页的完整 APK 用 Gradle 流程构建：
+
+```powershell
+powershell -File tools\build-and-install.ps1
+# → out/OriginChanger.apk（约 6.3 MB，已裁剪 SF Symbols 与 R8 压缩）
+```
+
+`build.ps1` 只编 Xposed 模块本体（约 0.2 MB），不含这个界面。
+
 ## 功能
 
 | 模块 | 说明 |

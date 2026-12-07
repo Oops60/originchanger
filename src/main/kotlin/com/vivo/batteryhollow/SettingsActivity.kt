@@ -47,7 +47,22 @@ import io.github.neoruaa.glasmio.ui.GlasmioTabItem
 /**
  * OriginChanger 设置面板（Glassmio / iOS 27 Liquid Glass）。
  *
- * 完全按 Glasmio 官方 sample 的写法组织：
+ * ══════════════════════════════════════════════════════════════
+ * ⚠️ 这是模块**唯一的用户界面**，桌面图标打开的就是这里。
+ * ══════════════════════════════════════════════════════════════
+ *   要加设置项 / 新页面，请改这个文件：
+ *     · 加 Tab        → enum class Tab（需要 SfSymbol 图标）
+ *     · 加条目        → 对应的 xxxItems()（LazyListScope 扩展函数）
+ *     · 加开关        → GlasmioSwitchPreference
+ *     · 加可点击行    → GlasmioListRow(..., onClick = ...)
+ *
+ *   不要新建 Activity 当入口，也不要手撸 LinearLayout / TextView 页面。
+ *   详见仓库根目录 AGENTS.md 第零节。
+ *
+ *   构建：`tools\build-and-install.ps1`（Gradle，含本页，~6.3 MB）
+ *          `build.ps1`（只编 Xposed 模块，不含本页）
+ *
+ * 实现上完全按 Glasmio 官方 sample 的写法组织：
  *   rememberLayerBackdrop → rememberSharedGlassBackdrop → GlasmioBackdropProvider → 底栏
  * 底栏需要采样真实滚动内容才能呈现 Liquid Glass，缺了这条链就会发灰。
  */
