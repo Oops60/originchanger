@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,6 +37,7 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.LayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.rememberSharedGlassBackdrop
 import io.github.neoruaa.glasmio.icons.SfSymbol
+import io.github.neoruaa.glasmio.preference.GlasmioSwitchPreference
 import io.github.neoruaa.glasmio.scaffold.GlasmioPageBody
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
@@ -64,6 +66,7 @@ class SettingsActivity : ComponentActivity() {
 private enum class Tab(val label: String, val symbol: SfSymbol) {
     Appearance("外观", SfSymbol.Sparkles),
     ControlCenter("控制中心", SfSymbol.SquareStack),
+    MiniHub("二级菜单", SfSymbol.Layers),
     Status("状态", SfSymbol.Waveform),
     About("关于", SfSymbol.InfoCircle),
 }
@@ -132,6 +135,7 @@ private fun TabPage(tab: Tab, backdrop: LayerBackdrop) {
             when (tab) {
                 Tab.Appearance -> appearanceItems()
                 Tab.ControlCenter -> controlCenterItems()
+                Tab.MiniHub -> miniHubItems()
                 Tab.Status -> statusItems()
                 Tab.About -> aboutItems()
             }
@@ -194,6 +198,96 @@ private fun LazyListScope.controlCenterItems() {
                 subtitle = "原 qscard 能力",
                 systemName = "music.note",
             )
+        }
+    }
+}
+
+// ─────────────────────────── 二级菜单 ───────────────────────────
+//
+// 二级菜单（连接中心展开后的 7 个槽位）的排序与开关。
+// 前 3 个槽位在一级菜单的大圆里显示，后 4 个在右下角的小圆里。
+// 数据用 MiniHub 的静态数组（与 SystemUI 侧共享同一份持久化文件），
+// 这里用 Compose 状态做镜像，改动后回写并 save()。
+private fun LazyListScope.miniHubItems() {
+    item("mh-title") {
+        GlasmioGroupedList {
+            GlasmioListRow(
+                "二级菜单布局",
+                subtitle = "前 3 个在大圆，后 4 个在右下小圆",
+                systemName = "layers",
+                showTopSeparator = false,
+            )
+        }
+    }
+    item("mh-slots") {
+        MiniHubSlotList()
+    }
+}
+
+/**
+ * 7 个槽位的可编辑列表。
+ *
+ * MiniHub 的状态是 Java 静态数组，Compose 看不到它的变化，
+ * 所以这里用 [remember] 建一份镜像；每次改动都回写静态数组 → save() → 重新镜像，
+ * 保证界面与 SystemUI 侧读到的数据一致。
+ */
+@Composable
+private fun MiniHubSlotList() {
+    val ctx = LocalContext.current
+    val count = MiniHub.SLOT_COUNT
+    // revision 只用于触发重组：真正数据仍在 MiniHub 里
+    var revision by remember { mutableIntStateOf(0) }
+
+    @Suppress("UNUSED_EXPRESSION")
+    revision // 读取以建立订阅
+
+    val refresh = { revision++ }
+
+    androidx.compose.foundation.layout.Column(
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        for (slot in 0 until count) {
+            val tileId = MiniHub.tileIdAt(slot)
+            val on = MiniHub.enabledAt(slot)
+            val wide = MiniHub.isWide(slot)
+            GlasmioGroupedList {
+                GlasmioSwitchPreference(
+                    title = { Text(MiniHub.tileName(tileId)) },
+                    description = (if (slot < 3) "大圆" else "小圆") +
+                            (if (wide) " · 4x1" else " · 2x2") +
+                            " · 位置 ${slot + 1}",
+                    checked = on,
+                    onCheckedChange = { next ->
+                        MiniHub.setEnabled(slot, next)
+                        MiniHub.save(ctx)
+                        refresh()
+                    },
+                    showTopSeparator = false,
+                )
+                if (slot > 0) {
+                    GlasmioListRow(
+                        "上移",
+                        systemName = "chevron.up",
+                        onClick = {
+                            MiniHub.swap(slot, slot - 1)
+                            MiniHub.save(ctx)
+                            refresh()
+                        },
+                    )
+                }
+                if (slot < count - 1) {
+                    GlasmioListRow(
+                        "下移",
+                        systemName = "chevron.down",
+                        showTopSeparator = slot > 0,
+                        onClick = {
+                            MiniHub.swap(slot, slot + 1)
+                            MiniHub.save(ctx)
+                            refresh()
+                        },
+                    )
+                }
+            }
         }
     }
 }

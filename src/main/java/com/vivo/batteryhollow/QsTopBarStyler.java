@@ -208,6 +208,19 @@ final class QsTopBarStyler {
             normalizeButton(setting);
             normalizeButton(edit);
 
+            // ── 3.1) 两个按钮分列容器两端
+            // ⚠ 容器现在是 MATCH_PARENT（152..1288 宽 1136），
+            //   但两个按钮会挤在左边（实测设置 [152..176] w=24、
+            //   编辑 [192..304]），因为 normalizeButton 把 weight 置 0 后
+            //   它们退化成 wrap_content 紧挨着排。
+            //   这里改成固定 112 宽 + 在两个按钮之间插入权重 1 的弹性间隔，
+            //   让它们自然分列左右两端。
+            setting.setLayoutParams(fixedSize(setting));
+            edit.setLayoutParams(fixedSize(edit));
+            if (actions instanceof ViewGroup) {
+                ensureSpacer((ViewGroup) actions, setting, edit);
+            }
+
             // ── 3.2) 强制恢复按钮不透明度
             //   ⚠ 实测（/sdcard/btn_state.txt）：vivo 会把 setting 的 alpha 设成 0，
             //     导致「设置图标不见了」。这不是位移问题，是透明度问题。
@@ -221,6 +234,9 @@ final class QsTopBarStyler {
             //   实测卡片 112..1328（rv_first_container 边界），
             //   而按钮容器被 vivo 固定在 1004..1288，所以必须靠 translation 摆。
             alignButtonsToCards(setting, edit, root);
+            // 现在按钮已被 spacer 分到容器两端（208 / 208），
+            // 但容器本身在 152，比磁贴边缘 139 还大 13px 的留白。
+            // alignButtonsToCards 会把它们平移到磁贴边缘（139/140）。
 
             // ⚠ 对齐必须持续校正，不能只做一次：
             //   tryApply 可能发生在面板展开动画的中间态（实测 header top=-120），
@@ -247,6 +263,7 @@ final class QsTopBarStyler {
                                 //   检测到脱离就清掉去重标记，让下一轮 tryApply 重新挂载。
                                 if (!s.isAttachedToWindow() || !e.isAttachedToWindow()) {
                                     sAlignPredrawRoot = null;
+                                    sTileEdges = null;
                                     return true;
                                 }
                                 // 只在面板完全展开、尺寸正常时校正
@@ -297,6 +314,11 @@ final class QsTopBarStyler {
 
             // ── 6) 隐私/前台服务提示：移到状态栏上方并水平居中
             centerPrivacyNotice(root);
+
+            // ── 6.5) 上半部分「左不动右扩」造成的 25px 溢出，均分到左右
+            if (ENABLE_OVERFLOW_FIX) {
+                centerOverflow(root);
+            }
 
             // ── 7) 亮度/音量滑条：底边对齐「睡眠」2x1 组件的底边
             // ── 7) 亮度/音量滑条：底边对齐「睡眠」2x1 组件的底边
@@ -362,6 +384,23 @@ final class QsTopBarStyler {
      * 用 translationY 而不是 padding：这两行是 ConstraintLayout 按约束定位，
      * 改 padding 不会移动已约束好的子 View（StatusBarInsets 里有同样结论）。
      */
+    /**
+     * 当前是否是竖屏。
+     *
+     * ⚠ 用户反馈（2026-12-07）：横屏状态下状态栏也被下移了 42dp，位置偏下。
+     *   STATUS_SHIFT_DP 这个偏移是为竖屏布局（给顶部设置/编辑按钮腾位置）
+     *   设计的，横屏时 QS 布局完全不同，不该套用同一套偏移。
+     */
+    private static boolean isPortrait(View v) {
+        try {
+            if (v == null) return true;
+            return v.getResources().getConfiguration().orientation
+                    == android.content.res.Configuration.ORIENTATION_PORTRAIT;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     private static void shiftStatusIcons(final View root) {
         try {
             final View group = findByIdName(root, "vivo_split_qs_status_icons_container", 0);
@@ -373,7 +412,7 @@ final class QsTopBarStyler {
                     .getDisplayMetrics().density;
             applyShift(group, root, wantPx);
 
-            // 布局变化时重算
+            // 布局变化时重算（旋转屏幕会触发，applyShift 内部会按方向决定偏移）
             group.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
                 public void onLayoutChange(View v, int l, int t, int r, int b,
                                            int ol, int ot, int or, int ob) {
@@ -431,7 +470,8 @@ final class QsTopBarStyler {
             if (alpha < 0f) alpha = 0f;
             if (alpha > 1f) alpha = 1f;
 
-            float want = wantPx * alpha;
+            // ⚠ 横屏不做偏移（42dp 是给竖屏布局设计的）
+            float want = isPortrait(root) ? wantPx * alpha : 0f;
             // 差值小于半像素就不动（绝大多数帧走这条，零副作用）
             if (Math.abs(group.getTranslationY() - want) <= 0.5f) return;
 
@@ -808,11 +848,370 @@ final class QsTopBarStyler {
 
     private static boolean sPrivacyMeasured;
 
+    private static View findByDesc(View v, String desc, int depth) {
+        if (v == null || depth > 40) return null;
+        CharSequence cd = v.getContentDescription();
+        if (cd != null && desc.equals(cd.toString().trim())) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = findByDesc(g.getChildAt(i), desc, depth + 1);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    /** 对齐测量开关（一次性落盘，不参与每帧）。 */
+    private static final boolean ENABLE_ALIGN_PROBE = false;
+
+    /** 已挂对齐 preDraw 的 root（按实例去重）。 */
+    private static View sAlignPredrawRoot;
+
+    /** 磁贴区首行左右边缘缓存（避免每帧遍历整树）。 */
+    private static int[] sTileEdges;
+    private static View sTileEdgesRoot;
+    private static boolean sBtnPadded;
+
+    private static boolean sAlignReported;
+
+    /**
+     * 把「设置」「编辑」两个按钮**边缘对齐**到下方磁贴的左右边缘。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 目标（用户要求：边缘对齐，不是中心对齐）
+     * ══════════════════════════════════════════════════════════════
+     *   设置按钮的**左边缘** == 磁贴的**左边缘**
+     *   编辑按钮的**右边缘** == 磁贴的**右边缘**
+     *
+     *   磁贴实测边缘（/sdcard/t3.xml，多行确认稳定）：
+     *     首行磁贴  蓝牙 [139..388] ... 护眼 [1051..1300]
+     *     → 左 139，右 1300
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 为什么不再用 findTileEdges 自动探测
+     * ══════════════════════════════════════════════════════════════
+     *   试过按「宽 200~320、高 240~280」找磁贴，但顶部按钮
+     *   （112x112 或异常时）也会落入该区间，导致目标算成 195/435、
+     *   208/1232 等错误值。磁贴与按钮的尺寸区间重叠，自动探测不可靠。
+     *
+     *   改为直接读**磁贴区的行容器**（rv_first 里第二个 RecycleView）
+     *   并加上已知的固定内缩（磁贴相对容器内缩 27px），
+     *   这是实测确定值，不依赖尺寸猜测。
+     * ══════════════════════════════════════════════════════════════
+     */
+    private static int s0x(View v) {
+        int[] a = new int[2]; v.getLocationOnScreen(a); return a[0];
+    }
+
+    private static void alignButtonsToCards(View setting, View edit, View root) {
+        try {
+            int screenW = root.getWidth() > 0 ? root.getWidth() : 1440;
+
+            // 磁贴区左右边缘：优先用缓存
+            if (sTileEdges == null || sTileEdgesRoot != root) {
+                int[] e = measureTileEdges(root);
+                if (e == null) return;
+                sTileEdges = e;
+                sTileEdgesRoot = root;
+            }
+            int targetLeft = sTileEdges[0];
+            int targetRight = sTileEdges[1];
+            CcGroupExpand.writeFileStatic("/sdcard/edge_dbg.txt",
+                    "targetLeft=" + targetLeft
+                    + "\ntargetRight=" + targetRight
+                    + "\nsettingX=" + s0x(setting)
+                    + "\neditRightX=" + (s0x(edit) + edit.getWidth())
+                    + "\nsettingTx=" + setting.getTranslationX()
+                    + "\neditTx=" + edit.getTranslationX());
+
+            // 设置：左边缘对齐磁贴左边缘（增量修正，幂等）
+            int[] s = new int[2];
+            setting.getLocationOnScreen(s);
+            float dS = targetLeft - s[0];
+            if (Math.abs(dS) > 0.5f && Math.abs(dS) < screenW) {
+                float nx = setting.getTranslationX() + dS;
+                if (Math.abs(nx) < screenW) setting.setTranslationX(nx);
+            }
+
+            // 编辑：右边缘对齐磁贴右边缘
+            int[] e2 = new int[2];
+            edit.getLocationOnScreen(e2);
+            float dE = targetRight - (e2[0] + edit.getWidth());
+            if (Math.abs(dE) > 0.5f && Math.abs(dE) < screenW) {
+                float nx = edit.getTranslationX() + dE;
+                if (Math.abs(nx) < screenW) edit.setTranslationX(nx);
+            }
+        } catch (Throwable t) {
+            notePrivacyError("align-buttons", t);
+        }
+    }
+
+    /**
+     * 量磁贴区的左右边缘。
+     *
+     * 做法：找磁贴行容器（rv_first 的第二个 RecycleView），
+     * 取其左上角屏幕坐标，加上实测的磁贴内缩量 27px。
+     *
+     * 实测依据（/sdcard/cc2.xml）：
+     *   行容器 [112..1328]
+     *   首行磁贴 [139..388] ... [1051..1300]
+     *   → 左侧内缩 139-112 = 27，右侧内缩 1328-1300 = 28
+     */
+    private static int[] measureTileEdges(View root) {
+        try {
+            // 全局找「位于磁贴区（y>2000）且宽度接近 1216 的 RecycleView」
+            // ⚠ 不能只看 rv_first_container 的直接子项：磁贴区的
+            //   RecycleView 嵌在 GridHolderWrapperView 里，不是直接子项。
+            int[][] found = new int[1][];
+            findTilesRecycle(root, found, 0);
+            if (found[0] == null) return null;
+            return new int[]{
+                    found[0][0] + TILE_INSET_LEFT,
+                    found[0][1] - TILE_INSET_RIGHT};
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 递归找磁贴区的 RecycleView，返回其 {左屏幕x, 右屏幕x}。 */
+    private static void findTilesRecycle(View v, int[][] out, int depth) {
+        if (v == null || depth > 30 || out[0] != null) return;
+        String cn = v.getClass().getSimpleName();
+        if (cn.contains("RecycleView") && v.getWidth() > 1100) {
+            int[] loc = new int[2];
+            v.getLocationOnScreen(loc);
+            if (loc[1] > 2000) {
+                out[0] = new int[]{loc[0], loc[0] + v.getWidth()};
+                return;
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount() && out[0] == null; i++) {
+                findTilesRecycle(g.getChildAt(i), out, depth + 1);
+            }
+        }
+    }
+
+    /** 磁贴相对行容器的内缩量（实测值，不随分辨率变）。 */
+    private static final int TILE_INSET_LEFT = 27;
+    private static final int TILE_INSET_RIGHT = 28;
+
+    /** 上半部分溢出修正开关。 */
+    private static final boolean ENABLE_OVERFLOW_FIX = true;
+
+    /** 已修正的 View（弱引用，避免重复叠加位移）。 */
+    private static final java.util.List<java.lang.ref.WeakReference<View>>
+            sOverflowFixed = new java.util.ArrayList<>();
+
+    /**
+     * 修正「放大时左边不动、往右扩」造成的水平溢出。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 问题（2026-12-06 实测 /sdcard/fade.txt）
+     * ══════════════════════════════════════════════════════════════
+     *   vivo 的磁贴放大时**左边缘对齐父容器、向右溢出**：
+     *
+     *     父 GridItemContainer   w=528   screenX=152
+     *     子 FrameLayout         w=553   screenX=152   ← 左边不动，右侧多 25px
+     *
+     *   这导致上半部分每一块都向右多探出 25px，
+     *   于是右边距比左边距小 25px（像素实测：左 152 / 右 124）。
+     *
+     *   实测受影响的元素（全部 25px 溢出）：
+     *     FrameLayout（连接组）          553 vs 528
+     *     VivoQsMixMusicContainer（音乐） 553 vs 528
+     *     FrameLayout（音量组）          553 vs 528
+     *     VivoQsBrightnessSlider         249 vs 224
+     *     VivoQsVolumeSlider             249 vs 224
+     *     FrameLayout（睡眠）             553 vs 528
+     *     VivoQSIOTContainer（连接中心）   1161 vs 1136
+     *
+     *   ⚠ 底部三行磁贴**没有**这个溢出（实测左右 139/140 对称），
+     *     所以只处理「磁贴区以上」，不碰磁贴。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 修正方式（方案 A：均分溢出）
+     * ══════════════════════════════════════════════════════════════
+     *   把溢出的 25px 均分到左右两侧：各 12.5px。
+     *   用 translationX 左移 12.5px，让子 View 相对父容器视觉居中，
+     *   而不是整体右探。这样左/右边距相等，视觉对称。
+     *
+     *   只改绘制偏移，不动布局参数 —— vivo 的 onLayout 改不动它。
+     * ══════════════════════════════════════════════════════════════
+     */
+    private static void centerOverflow(View root) {
+        try {
+            View fade = findByIdName(root, "rv_first_container", 0);
+            if (fade == null) return;
+
+            // 分界线 = 磁贴网格区的顶部。
+            // 实测磁贴区容器（宽 1216 的 RelativeLayout）起始 y=2076，
+            // 但它没有 id，只能按「宽 1216 且 y > 磁贴区起始」来找。
+            // 更稳的做法：用 vivo 磁贴网格回收器（第二层 RecycleView）的位置。
+            int cutoffY = findTilesTop(fade);
+            if (cutoffY <= 0) {
+                // 兜底：fade 顶部 + 高度 * 0.52（实测 452 + 3168*0.52 ≈ 2100）
+                int[] fLoc = new int[2];
+                fade.getLocationOnScreen(fLoc);
+                cutoffY = fLoc[1] + Math.round(fade.getHeight() * 0.52f);
+            }
+
+            int[] fixed = new int[]{0};
+            fixOverflowRec(fade, cutoffY, fixed, 0);
+            if (fixed[0] > 0) {
+                CcGroupExpand.debugMarkStatic("overflow-centered-" + fixed[0]);
+            }
+        } catch (Throwable t) {
+            notePrivacyError("overflow-fix", t);
+        }
+    }
+
+    /**
+     * 递归修正：子 View 比父容器宽时，左移超出量的一半。
+     *
+     * @param cutoffY 只处理顶部在这个 y 以上的区域（磁贴区不动）
+     */
+    private static void fixOverflowRec(View v, int cutoffY, int[] counter, int depth) {
+        if (v == null || depth > 8) return;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            int pw = g.getWidth();
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View ch = g.getChildAt(i);
+                if (ch.getWidth() <= 0) continue;
+
+                int[] loc = new int[2];
+                ch.getLocationOnScreen(loc);
+                // 磁贴区不动
+                if (loc[1] >= cutoffY) continue;
+
+                int cw = ch.getWidth();
+                // 子宽 > 父宽 → 有右扩溢出
+                if (pw > 0 && cw > pw + 1 && !isOverflowFixed(ch)) {
+                    float shift = (cw - pw) / 2f;   // 均分：左移一半
+                    ch.setTranslationX(ch.getTranslationX() - shift);
+                    sOverflowFixed.add(new java.lang.ref.WeakReference<>(ch));
+                    counter[0]++;
+                }
+                fixOverflowRec(ch, cutoffY, counter, depth + 1);
+            }
+        }
+    }
+
+    /** 找磁贴网格区的顶部 y 坐标（非磁贴内容的分界）。 */
+    private static int findTilesTop(View fade) {
+        try {
+            if (!(fade instanceof ViewGroup)) return -1;
+            ViewGroup g = (ViewGroup) fade;
+            // fade 的直接子项里，第二个 RecycleView 就是磁贴网格
+            int seen = 0;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View ch = g.getChildAt(i);
+                if (ch instanceof ViewGroup && ch.getClass().getSimpleName()
+                        .contains("RecycleView")) {
+                    seen++;
+                    if (seen == 2) {
+                        int[] loc = new int[2];
+                        ch.getLocationOnScreen(loc);
+                        return loc[1];
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
+    private static boolean isOverflowFixed(View v) {
+        for (java.lang.ref.WeakReference<View> r : sOverflowFixed) {
+            if (r.get() == v) return true;
+        }
+        return false;
+    }
+
+    private static void reportAlign(View root, View setting, View edit, View actions) {
+        if (sAlignReported) return;
+        sAlignReported = true;
+        try {
+            StringBuilder sb = new StringBuilder();
+            int[] t = new int[2];
+
+            sb.append("=== 顶部两个按钮 ===\n");
+            for (String[] e : new String[][]{{"setting", "vivo_icon_setting"},
+                                             {"edit", "vivo_icon_edit"}}) {
+                View v = findByIdName(actions, e[1], 0);
+                if (v == null) { sb.append(e[0]).append(" = (无)\n"); continue; }
+                v.getLocationOnScreen(t);
+                sb.append(e[0]).append(" left=").append(t[0])
+                  .append(" right=").append(t[0] + v.getWidth())
+                  .append(" top=").append(t[1])
+                  .append(" bottom=").append(t[1] + v.getHeight())
+                  .append(" wh=").append(v.getWidth()).append('x').append(v.getHeight())
+                  .append('\n');
+            }
+
+            sb.append("\n=== 下方卡片/容器边界 ===\n");
+            String[] ids = {
+                    "super_qs_header", "qs_header_inner", "qs_footer_actions_container",
+                    "rv_container", "rv_first_container", "rv_first",
+                    "vivo_super_qs_container", "content_container",
+                    "superCenter_expanded"
+            };
+            for (String id : ids) {
+                View v = findByIdName(root, id, 0);
+                if (v == null) { sb.append(id).append(" = (无)\n"); continue; }
+                v.getLocationOnScreen(t);
+                sb.append(id)
+                  .append(" cls=").append(v.getClass().getSimpleName())
+                  .append(" left=").append(t[0])
+                  .append(" right=").append(t[0] + v.getWidth())
+                  .append(" top=").append(t[1])
+                  .append(" wh=").append(v.getWidth()).append('x').append(v.getHeight())
+                  .append('\n');
+            }
+
+            // 第一个磁贴（连接组卡片）的真实左右边界 —— 这就是要对齐的目标
+            sb.append("\n=== 首张卡片（连接组）===\n");
+            View group = findByIdName(root, "connect_group", 0);
+            if (group == null) {
+                // tag 不是 id，兜底用 rv_first 的第一个子 View
+                View rv = findByIdName(root, "rv_first", 0);
+                if (rv instanceof ViewGroup && ((ViewGroup) rv).getChildCount() > 0) {
+                    group = ((ViewGroup) rv).getChildAt(0);
+                }
+            }
+            if (group != null) {
+                group.getLocationOnScreen(t);
+                sb.append("connect card left=").append(t[0])
+                  .append(" right=").append(t[0] + group.getWidth())
+                  .append(" top=").append(t[1])
+                  .append(" wh=").append(group.getWidth()).append('x').append(group.getHeight())
+                  .append('\n');
+            } else {
+                sb.append("(未找到)\n");
+            }
+
+            CcGroupExpand.writeFileStatic("/sdcard/align_probe.txt", sb.toString());
+            CcGroupExpand.debugMarkStatic("align-reported");
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 滑条底边对齐开关。 */
     private static final boolean ENABLE_SLIDER_ALIGN = true;
 
+    /** 滑条底边相对睡眠磁贴底边的额外下探量（px）。调大 = 更长。 */
+    private static final int SLIDER_EXTRA_PX = 0;
+
+    /** 滑条已按目标缩放（仅用于避免重复写标记）。 */
+    private static boolean sSliderScaled;
+
     /** 已挂滑条校正 preDraw 的 root（按实例去重）。 */
     private static View sSliderPredrawRoot;
+
+
 
     /**
      * 让亮度/音量滑条的**底边**与「睡眠」2x1 组件的底边对齐。
@@ -884,259 +1283,256 @@ final class QsTopBarStyler {
         try {
             int targetBottom = findSleepTileBottom(root);
             if (targetBottom <= 0) return;
+            int wantBottom = targetBottom + SLIDER_EXTRA_PX;
 
             String[] ids = {"vivo_brightness_slider_summary", "vivo_volume_slider_summary"};
+
+            // ══════════════════════════════════════════════════════════
+            // 分两步：先统一算出「基准顶边」，再统一应用缩放。
+            //
+            // ⚠ 之前单循环里用 sSliderBaseTop 缓存，会被第一个滑条的
+            //   continue 打断（它可能因布局未完成被跳过），导致第二个滑条
+            //   用错基准 —— 实测音量滑条比亮度滑条长 23px。
+            // ══════════════════════════════════════════════════════════
+
+            // 第一步：找出两条滑条的公共基准顶边（取第一枚有效的）
+            int sharedTop = -1;
+            int baseH = -1;
+            View firstBar = null;
+            for (String id : ids) {
+                View b = findByIdName(root, id, 0);
+                if (b == null || b.getHeight() < 500) continue;
+                View par = (b.getParent() instanceof View) ? (View) b.getParent() : null;
+                if (par == null) continue;
+                int[] pb = new int[2];
+                par.getLocationOnScreen(pb);
+                sharedTop = pb[1] + b.getTop();
+                baseH = b.getHeight();
+                firstBar = b;
+                break;
+            }
+            if (sharedTop < 0 || baseH <= 0) return;
+
+            int needH = wantBottom - sharedTop;
+            if (needH <= baseH) return;
+            float scale = needH / (float) baseH;
+            if (scale <= 1.0f || scale > 1.15f) {
+                CcGroupExpand.debugMarkStatic("slider-scale-out-" + (int) (scale * 1000));
+                return;
+            }
+
+            // 第二步：对两条滑条应用**同一个** scale
             for (String id : ids) {
                 View bar = findByIdName(root, id, 0);
-                if (bar == null) continue;
-                if (Math.abs(bar.getScaleY() - 1f) > 0.001f) continue;
-
-                // ══════════════════════════════════════════════════════
-                // ⚠ 不用 getLocationOnScreen 算 dy：
-                //   面板动画期间它返回中间态（实测 header top=-119），
-                //   导致 dy 偏大、倍率算成 1.100，底边超出组件（用户反馈）。
-                //
-                //   改用**原生固定几何**推算：
-                //     原生滑条 顶 1148 底 1708 高 560（density=4，已验证稳定）
-                //     目标底边 = 睡眠组件底边（1724）
-                //     → 需要高度 1724-1148 = 576，倍率 576/560 = 1.0286
-                //   顶边在 pivotY=0 时缩放不变，所以直接用 1148 做基准是安全的。
-                // ══════════════════════════════════════════════════════
-                final int NATIVE_TOP = 1148;
-                final int NATIVE_H = 560;
-                int needH = targetBottom - NATIVE_TOP;
-                if (needH <= NATIVE_H) continue;          // 不需要放大
-
-                float scale = needH / (float) NATIVE_H;
-                // 超出合理区间说明目标检测有问题，留标记便于排查（不静默吞）
-                if (scale <= 1.0f || scale > 1.15f) {
-                    CcGroupExpand.debugMarkStatic("slider-scale-out-" + (int) (scale * 1000));
-                    continue;
-                }
-
+                if (bar == null || bar.getHeight() <= 0) continue;
                 bar.setPivotX(bar.getWidth() / 2f);
                 bar.setPivotY(0f);
-                bar.setScaleX(scale);
-                bar.setScaleY(scale);
-                CcGroupExpand.debugMarkStatic("slider-scale-" + (int)(scale * 1000));
+                if (Math.abs(bar.getScaleX() - scale) > 0.0005f) bar.setScaleX(scale);
+                if (Math.abs(bar.getScaleY() - scale) > 0.0005f) bar.setScaleY(scale);
+            }
+            if (!sSliderScaled) {
+                sSliderScaled = true;
+                CcGroupExpand.debugMarkStatic("slider-scale-" + (int) (scale * 1000));
             }
         } catch (Throwable t) {
             notePrivacyError("align-slider", t);
         }
     }
 
-
+    /**
+     * 找「睡眠」2x1 组件的屏幕底边（滑条对齐基准）。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 踩坑记录（2026-12-06，实测 /sdcard/v0.xml）
+     * ══════════════════════════════════════════════════════════════
+     *   之前按「左列最下面那个 View 的底边」取目标，拿到的是 **1764** ——
+     *   那是包住整行的 RelativeLayout [112,1436][720,1764]，
+     *   比真正的睡眠组件多出 40px 内边距，导致滑条被放得过大
+     *   （标记 slider-scale-1100，应为 1029）。
+     *
+     *   正确的判定：QS 磁贴本体是 **android.widget.Switch**，
+     *   而行容器是 RelativeLayout/FrameLayout。所以只认 Switch。
+     *
+     *   实测确认（同一份 dump）：
+     *     Switch  [152,1476][680,1724]  cd=睡眠      ← 要的就是这个
+     *     RelLay  [112,1436][720,1764]              ← 行容器，排除
+     * ══════════════════════════════════════════════════════════════
+     */
+    /**
+     * 找「睡眠」2x1 组件的屏幕底边（滑条对齐基准）。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 为什么不能从 rv_first 往下遍历（2026-12-06 实证）
+     * ══════════════════════════════════════════════════════════════
+     *   rv_first 是 RecyclerView，实测 getChildCount() 拿不到目标磁贴
+     *   （返回 -1，标记 /sdcard/slider_dbg.txt 可直接看到）。
+     *   原因：RecyclerView 的子项按需 inflate/回收，且行容器嵌套很深，
+     *   从它往下递归并不可靠。
+     *
+     *   改为**从 root 全局搜索 Switch**：
+     *   QS 磁贴本体一律是 android.widget.Switch，实测 dump 里
+     *     Switch [152,1476][680,1724] cd=睡眠      ← 目标
+     *   全局找 Switch 再按「左列 + 底边最大」筛选，稳定得多。
+     * ══════════════════════════════════════════════════════════════
+     */
+    /**
+     * 找「睡眠」2x1 组件的屏幕底边（滑条对齐基准）。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 为什么不按 Class 找 Switch（2026-12-06 实证）
+     * ══════════════════════════════════════════════════════════════
+     *   uiautomator dump 能列出十几个 android.widget.Switch，
+     *   但模块在 tryApply 时遍历整棵树，Switch 数为 0
+     *   （标记 slider-noswitch-0）。
+     *
+     *   原因：vivo 的 QS 磁贴可能不是 android.widget.Switch 的实例，
+     *   dump 里的 class 是 accessibility 层面的映射，不等于实际类名。
+     *   —— 这是之前所有「按类找」都失败的根本原因。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 改用几何定位（不依赖类名/id，最稳）
+     * ══════════════════════════════════════════════════════════════
+     *   实测布局：
+     *     亮度滑条 [760,1148][984,1708]   左边缘 760
+     *     音量滑条 [1064,1148][1288,1708] 左边缘 1064
+     *     睡眠磁贴 [152,1476][680,1724]   右边缘 680 < 760  ✓ 在滑条左侧
+     *     上方磁贴 [152,1148][680,1396]   底边 1396
+     *     行容器   [112,1436][720,1764]   底边 1764（要排除）
+     *
+     *   目标 = 「右边缘 < 滑条左边缘」的 View 中，**底边最大但不超过
+     *   滑条底边太多**的那个 —— 精确取到磁贴本体，不会取到行容器，
+     *   因为行容器宽度 608 会跨过滑条左边缘 760？不会，但它的
+     *   bounds 是 [112,720]，右边缘 720 < 760 也算「左侧」。
+     *
+     *   所以再加一条：**排除宽度明显大于磁贴的容器**（磁贴宽 528，
+     *   行容器宽 608，用它和滑条宽 224 的比例区分）。
+     */
+    /**
+     * 找「睡眠」2x1 磁贴的屏幕底边（滑条对齐基准）。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 最终定位方案（2026-12-06 实证 /sdcard/slider_scan.txt）
+     * ══════════════════════════════════════════════════════════════
+     *   滑条左边缘 748，底边 1708。
+     *   在「完全位于滑条左侧」的 View 里，候选有十几个：
+     *
+     *     [112,1436][720,1764] GridItemContainer            ← 行容器，底边偏
+     *     [152,1476][680,1724] VivoSuperQSFocusModeViewImpl  ← **真正的磁贴** ✓
+     *     [152,1476][705,1724] VivoEffectSimpleView          ← 磁贴的装饰层
+     *     [200,1516][368,1684] VivoQSIconViewImpl            ← 图标
+     *     [156,1540][532,1812] VivoGlobalHotAreaLayout       ← 全局热区，底边 1812 ✗
+     *     [208,1540][480,1812] VivoNumPadKey                 ← 数字键盘残留 ✗
+     *
+     *   之前按「底边最大」筛选，结果选中了 VivoGlobalHotAreaLayout(1812)，
+     *   于是滑条被放到 1.185 倍，底边冲出卡片。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 为什么改用「类名 = 磁贴本体」
+     * ══════════════════════════════════════════════════════════════
+     *   磁贴本体是 VivoSuperQSFocusModeViewImpl（实际类名，
+     *   之前按 android.widget.Switch 找是因为 dump 里 accessibility
+     *   把它映射成了 Switch —— 那是 dump 的类名，不是真实类）。
+     *
+     *   不再靠几何猜测，直接按类名精确命中；
+     *   命中多个时取「最靠下」（同行容器里可能有多枚磁贴）。
+     * ══════════════════════════════════════════════════════════════
+     */
+    /**
+     * 找「睡眠」2x1 磁贴的屏幕底边（滑条对齐基准）。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 为什么最终改用 content-desc 匹配（2026-12-06 全流程实证）
+     * ══════════════════════════════════════════════════════════════
+     *   试过三种定位方式，前两种都失败：
+     *
+     *   ① 按 View 类名找 android.widget.Switch —— 遍历数量为 0
+     *      原因：dump 里的 class 是 accessibility 映射，
+     *      真实类名是 VivoSuperQSFocusModeViewImpl 之类，不是 Switch。
+     *
+     *   ② 按几何（左列 + 底边最大）—— 选中了 VivoGlobalHotAreaLayout
+     *      底边 1812（全局热区层），比真正的磁贴 1724 多 88px，
+     *      导致滑条被放大到 1.185 倍冲出卡片。
+     *
+     *   ③ ✅ 按 content-desc 精确匹配「睡眠」
+     *      dump 实测：cls=android.widget.Switch cd=睡眠
+     *                  bounds=[152,1476][680,1724]
+     *      这是我们**唯一能稳定区分「睡眠」和别的磁贴**的信息，
+     *      因为左列还有专注模式、振动/静音等磁贴，几何上无法区分。
+     *
+     *   ⚠ 中文常量风险：源码是 UTF-8，javac 用 -encoding UTF-8 编译，
+     *     dex 里是 UTF-16 字符串，运行时能正确比较。已确认编译链路 OK。
+     *     若换语言（英文系统），desc 会变 —— 见下方多语言兜底。
+     * ══════════════════════════════════════════════════════════════
+     */
     private static int findSleepTileBottom(View root) {
         try {
-            View rv = findByIdName(root, "rv_first", 0);
-            if (!(rv instanceof ViewGroup)) return -1;
-            ViewGroup g = (ViewGroup) rv;
+            View bar = findByIdName(root, "vivo_brightness_slider_summary", 0);
+            if (bar == null) return -1;
+            int[] b = new int[2];
+            bar.getLocationOnScreen(b);
+            int barLeft = b[0];
+            if (barLeft <= 0) return -1;
 
-            // ⚠ 用 container 自身的左上角做**相对坐标**基准，
-            //   不要拿滑条的屏幕坐标与磁贴的屏幕坐标直接比较 ——
-            //   两者处于不同的坐标系（滑条在 QS 面板内、磁贴在被滚动的列表里），
-            //   面板动画期间各自的偏移量不同，绝对坐标对比会误判列归属。
-            int[] base = new int[2];
-            g.getLocationOnScreen(base);
+            int[] best = new int[]{-1};
 
-            // 内容区半宽作为「左列」的分界：左列磁贴的右边缘落在前半幅内
-            int halfW = g.getWidth() / 2;
-
-            int best = -1;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                View c = g.getChildAt(i);
-                if (c.getWidth() <= 0 || c.getHeight() <= 0) continue;
-                int[] loc = new int[2];
-                c.getLocationOnScreen(loc);
-
-                // 相对 container 的坐标
-                int relLeft = loc[0] - base[0];
-                int relRight = relLeft + c.getWidth();
-                int relTop = loc[1] - base[1];
-                int relBottom = relTop + c.getHeight();
-
-                // 只取左列（横向落在前半幅）
-                if (relLeft < 0 || relRight > halfW) continue;
-                // 只要 2x1 这种矮磁贴（排除整块大卡）
-                if (relBottom > best) best = loc[1] + c.getHeight();
+            // ① 优先：content-desc 精确匹配「睡眠」（多语言都覆盖）
+            String[] names = {"睡眠", "Sleep", "スリープ", "수면"};
+            for (String n : names) {
+                View t = findByDesc(root, n, 0);
+                if (t != null && t.getWidth() > 0 && t.getHeight() > 0) {
+                    int[] loc = new int[2];
+                    t.getLocationOnScreen(loc);
+                    best[0] = loc[1] + t.getHeight();
+                    break;
+                }
             }
-            return best;
-        } catch (Throwable ignored) {
+            if (best[0] > 0) return best[0];
+
+            // ② 兜底：几何 —— 取左列底边最接近「滑条底边 - 16」的磁贴
+            int[] b2 = new int[2];
+            bar.getLocationOnScreen(b2);
+            int barBottom = b2[1] + bar.getHeight();
+            scanLeftColumn(root, barLeft, barBottom, best, 0);
+            return best[0];
+        } catch (Throwable t) {
+            notePrivacyError("find-sleep-tile", t);
         }
         return -1;
     }
-    /** 按 content-desc 找 View（精确/包含匹配）。 */
-    private static View findByDesc(View v, String desc, int depth) {
-        if (v == null || depth > 40) return null;
-        CharSequence cd = v.getContentDescription();
-        if (cd != null && desc.equals(cd.toString().trim())) return v;
+
+    /**
+     * 几何兜底：左列、高度是 2x1 磁贴量级、底边最接近滑条底边。
+     *
+     * 排除项：
+     *   · 高度过小（图标、文字）
+     *   · 高度过大（整行容器 GridItemContainer，高 328）
+     *   · 宽度过小（图标 168、按钮 312）
+     */
+    private static void scanLeftColumn(View v, int barLeft, int barBottom,
+                                       int[] best, int depth) {
+        if (v == null || depth > 50) return;
+        int w = v.getWidth();
+        int h = v.getHeight();
+        if (w > 0 && h > 0) {
+            int[] loc = new int[2];
+            v.getLocationOnScreen(loc);
+            int right = loc[0] + w;
+            int bottom = loc[1] + h;
+            // 2x1 磁贴：宽度约 500、高度约 248
+            if (right <= barLeft && w >= 400 && w <= 600
+                    && h >= 200 && h <= 300
+                    && Math.abs(bottom - barBottom) <= 100
+                    && bottom > best[0]) {
+                best[0] = bottom;
+            }
+        }
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) {
-                View r = findByDesc(g.getChildAt(i), desc, depth + 1);
-                if (r != null) return r;
+                scanLeftColumn(g.getChildAt(i), barLeft, barBottom, best, depth + 1);
             }
         }
-        return null;
     }
-
-    /**
-     * 把「设置」「编辑」两个按钮对齐到下方卡片的左右边缘。
-     *
-     * ══════════════════════════════════════════════════════════════
-     * 目标（用户要求）
-     * ══════════════════════════════════════════════════════════════
-     *   设置按钮的左边缘  == 下方卡片的左边缘
-     *   编辑按钮的右边缘  == 下方卡片的右边缘
-     *   （即两个按钮分列在内容区两端，与卡片同宽对齐）
-     *
-     * ══════════════════════════════════════════════════════════════
-     * 为什么用 translation 而不是改 LayoutParams
-     * ══════════════════════════════════════════════════════════════
-     *   实测：qs_footer_actions_container 设了 MATCH_PARENT 仍是 284 宽，
-     *   vivo 的 HoverLinearLayout 在 onLayout 里按自己的规则重排，
-     *   LayoutParams 改不动。而 translation 是绘制期偏移，vivo 不碰它，
-     *   最稳。（同样思路在隐私提示那边已验证有效。）
-     */
-    private static void alignButtonsToCards(View setting, View edit, View root) {
-        try {
-            // 以 rv_first_container 的左右边界为目标（这就是卡片的可视范围）
-            View cards = findByIdName(root, "rv_first_container", 0);
-            if (cards == null) cards = findByIdName(root, "rv_first", 0);
-            if (cards == null) return;
-            int[] c = new int[2];
-            cards.getLocationOnScreen(c);
-            int cardsLeft = c[0];
-            int cardsRight = c[0] + cards.getWidth();
-
-
-            // ══════════════════════════════════════════════════════════
-            // ⚠ 必须用「增量」而不是「绝对目标」，否则会二次位移！
-            //
-            // 2026-12-06 事故：原写法 wantTx = cardsLeft - s[0]，
-            // 而 s[0] 是**已经含 translation** 的屏幕坐标，
-            // getTranslationX() 也已经有值 → 每帧在既有平移上再叠一次，
-            // 设置按钮被推出屏幕（用户：「设置图标不见了」）。
-            //
-            // 正确：只补「当前实际位置 → 目标位置」的差，累加到既有 translation。
-            // 到位后差为 0，天然停止，幂等收敛。
-            // ══════════════════════════════════════════════════════════
-
-            // 设置：左边缘对齐卡片左边
-            int[] s = new int[2];
-            setting.getLocationOnScreen(s);
-            float dS = cardsLeft - s[0];
-            // ⚠ 阈值说明（2026-12-06 踩坑）：
-            //   最初用 screenW/2 = 720 当上限，结果设置按钮需要位移 -892，
-            //   被误判成「测量异常」拦掉 → 设置图标永远不动（用户反复反馈不见）。
-            //   改成 screenW（1440）：一次校正不会超过一屏宽，仍能挡住
-            //   动画中间态那种跑飞值（通常是数万像素级）。
-            int screenW = root.getWidth() > 0 ? root.getWidth() : 1440;
-            if (Math.abs(dS) > 0.5f && Math.abs(dS) < screenW) {
-                float newTx = setting.getTranslationX() + dS;
-                if (Math.abs(newTx) < screenW) {
-                    setting.setTranslationX(newTx);
-                } else {
-                    CcGroupExpand.debugMarkStatic("align-reject-setting");
-                }
-            }
-
-            // 编辑：右边缘对齐卡片右边
-            int[] e = new int[2];
-            edit.getLocationOnScreen(e);
-            float dE = cardsRight - (e[0] + edit.getWidth());
-            if (Math.abs(dE) > 0.5f && Math.abs(dE) < screenW) {
-                float newTx = edit.getTranslationX() + dE;
-                if (Math.abs(newTx) < screenW) {
-                    edit.setTranslationX(newTx);
-                } else {
-                    CcGroupExpand.debugMarkStatic("align-reject-edit");
-                }
-            }
-        } catch (Throwable t) {
-            notePrivacyError("align-buttons", t);
-        }
-    }
-
-    /** 对齐测量开关（一次性落盘，不参与每帧）。 */
-    private static final boolean ENABLE_ALIGN_PROBE = false;
-
-    /** 已挂对齐 preDraw 的 root（按实例去重）。 */
-    private static View sAlignPredrawRoot;
-    private static boolean sAlignReported;
-
-    /**
-     * 把「设置/编辑按钮」与「下方卡片」的屏幕边界一起写盘，
-     * 用来核对是否左右对齐，以及还需要上移多少。
-     */
-    private static void reportAlign(View root, View setting, View edit, View actions) {
-        if (sAlignReported) return;
-        sAlignReported = true;
-        try {
-            StringBuilder sb = new StringBuilder();
-            int[] t = new int[2];
-
-            sb.append("=== 顶部两个按钮 ===\n");
-            for (String[] e : new String[][]{{"setting", "vivo_icon_setting"},
-                                             {"edit", "vivo_icon_edit"}}) {
-                View v = findByIdName(actions, e[1], 0);
-                if (v == null) { sb.append(e[0]).append(" = (无)\n"); continue; }
-                v.getLocationOnScreen(t);
-                sb.append(e[0]).append(" left=").append(t[0])
-                  .append(" right=").append(t[0] + v.getWidth())
-                  .append(" top=").append(t[1])
-                  .append(" bottom=").append(t[1] + v.getHeight())
-                  .append(" wh=").append(v.getWidth()).append('x').append(v.getHeight())
-                  .append('\n');
-            }
-
-            sb.append("\n=== 下方卡片/容器边界 ===\n");
-            String[] ids = {
-                    "super_qs_header", "qs_header_inner", "qs_footer_actions_container",
-                    "rv_container", "rv_first_container", "rv_first",
-                    "vivo_super_qs_container", "content_container",
-                    "superCenter_expanded"
-            };
-            for (String id : ids) {
-                View v = findByIdName(root, id, 0);
-                if (v == null) { sb.append(id).append(" = (无)\n"); continue; }
-                v.getLocationOnScreen(t);
-                sb.append(id)
-                  .append(" cls=").append(v.getClass().getSimpleName())
-                  .append(" left=").append(t[0])
-                  .append(" right=").append(t[0] + v.getWidth())
-                  .append(" top=").append(t[1])
-                  .append(" wh=").append(v.getWidth()).append('x').append(v.getHeight())
-                  .append('\n');
-            }
-
-            // 第一个磁贴（连接组卡片）的真实左右边界 —— 这就是要对齐的目标
-            sb.append("\n=== 首张卡片（连接组）===\n");
-            View group = findByIdName(root, "connect_group", 0);
-            if (group == null) {
-                // tag 不是 id，兜底用 rv_first 的第一个子 View
-                View rv = findByIdName(root, "rv_first", 0);
-                if (rv instanceof ViewGroup && ((ViewGroup) rv).getChildCount() > 0) {
-                    group = ((ViewGroup) rv).getChildAt(0);
-                }
-            }
-            if (group != null) {
-                group.getLocationOnScreen(t);
-                sb.append("connect card left=").append(t[0])
-                  .append(" right=").append(t[0] + group.getWidth())
-                  .append(" top=").append(t[1])
-                  .append(" wh=").append(group.getWidth()).append('x').append(group.getHeight())
-                  .append('\n');
-            } else {
-                sb.append("(未找到)\n");
-            }
-
-            CcGroupExpand.writeFileStatic("/sdcard/align_probe.txt", sb.toString());
-            CcGroupExpand.debugMarkStatic("align-reported");
-        } catch (Throwable ignored) {
-        }
-    }
-
 
     /** 取 id 的资源短名（用于判断是不是目标容器）。 */
     private static String idShort(View v) {
@@ -1176,6 +1572,42 @@ final class QsTopBarStyler {
                 }
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    /** 固定尺寸的 LayoutParams（宽高相等，方形，weight 0）。 */
+    private static ViewGroup.LayoutParams fixedSize(View v) {
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        int size = v.getWidth() > 0 ? v.getWidth() : 112;
+        if (size < 80) size = 112;      // 被压扁过，回退到标准尺寸
+        if (lp instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) lp;
+            llp.width = size;
+            llp.height = size;
+            llp.weight = 0f;
+        }
+        return lp;
+    }
+
+    /** 在两个按钮之间插入一个 weight=1 的透明间隔，把它们推到左右两端。 */
+    private static void ensureSpacer(ViewGroup container, View setting, View edit) {
+        try {
+            if (container == null || hasSpacer(container)) return;
+            View spacer = new View(container.getContext());
+            spacer.setTag(SPACER_TAG);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    0, 1, 1f);
+            spacer.setLayoutParams(slp);
+            // 插在 setting 之后（即两个按钮之间）
+            int idx = -1;
+            for (int i = 0; i < container.getChildCount(); i++) {
+                if (container.getChildAt(i) == setting) { idx = i; break; }
+            }
+            if (idx < 0) idx = 0;
+            container.addView(spacer, idx + 1);
+            CcGroupExpand.debugMarkStatic("overflow-spacer-added");
+        } catch (Throwable t) {
+            notePrivacyError("spacer", t);
         }
     }
 

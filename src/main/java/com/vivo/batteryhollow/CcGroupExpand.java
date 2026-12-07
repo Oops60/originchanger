@@ -834,6 +834,7 @@ final class CcGroupExpand {
             debugMark("hotzone-hook-installed");
             if (IDENTIFY_LONGPRESS) {
                 installLongPressProbe(xposed, sink);
+        installBackInterceptor(xposed, pluginCl, sink);
             }
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "hotzone skip: " + t);
@@ -854,6 +855,92 @@ final class CcGroupExpand {
      * 落盘（每次进程只记第一条长按，避免刷屏）：
      *   /data/user_de/0/com.android.systemui/batteryhollow/longpress.probe.txt
      */
+    /**
+     * 拦截返回（含手势返回），二级页打开时先关它，不要让 QS 整体退出。
+     *
+     * ⚠ 手势返回走预测性返回（OnBackInvokedDispatcher），
+     *   不一定触发 View.onKey，所以必须在 SystemUI 的 window 层拦截。
+     *
+     * 做法：hook Window.Callback 的 onBackPressed / onBackInvoked，
+     *   若 MiniHub 正打开则消费掉并关闭。
+     */
+    /**
+     * 拦截返回（含侧边手势返回），二级页打开时先关它，不让 QS 整体退出。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 之前为什么失败
+     * ══════════════════════════════════════════════════════════════
+     *   1) hook Window.Callback 接口方法 —— 接口没有方法体，hook 不到实现；
+     *   2) 在 root 上 setOnKeyListener —— 手势返回走预测性返回，
+     *      根本不产生 KeyEvent，直接由 OnBackInvokedDispatcher 分发。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 现在怎么做
+     * ══════════════════════════════════════════════════════════════
+     *   hook ViewRootImpl 的 onBackInvoked / handleOnBackPressed，
+     *   这是所有返回（按键 + 手势）最终都会走到的点。
+     *   MiniHub.isOpen() 为真时消费掉。
+     */
+    private static void installBackInterceptor(final XposedInterface xposed,
+                                               final ClassLoader pluginCl,
+                                               final CcBigCardCorner.LogSink sink) {
+        int hooked = 0;
+        // ① ViewRootImpl：按键返回 + 手势返回的公共汇聚点
+        try {
+            Class<?> vrCls = Class.forName("android.view.ViewRootImpl");
+            String[] names = {"handleOnBackPressed", "onBackInvoked", "dispatchBackKeyEvent"};
+            for (final String n : names) {
+                try {
+                    java.lang.reflect.Method m = vrCls.getDeclaredMethod(n);
+                    m.setAccessible(true);
+                    xposed.hook(m).intercept(new XposedInterface.Hooker() {
+                        @Override
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            if (MiniHub.isOpen()) {
+                                try {
+                                    MiniHub.close();
+                                    debugMark("back-vri-" + n);
+                                } catch (Throwable ignored) {
+                                }
+                                return null;   // 消费，不再往下走
+                            }
+                            return chain.proceed();
+                        }
+                    });
+                    hooked++;
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // ② 兜底：Dialog / PhoneWindow 的 onBackPressed
+        try {
+            Class<?> actCls = Class.forName("android.app.Activity");
+            java.lang.reflect.Method m = actCls.getDeclaredMethod("onBackPressed");
+            m.setAccessible(true);
+            xposed.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    if (MiniHub.isOpen()) {
+                        try {
+                            MiniHub.close();
+                            debugMark("back-activity");
+                        } catch (Throwable ignored) {
+                        }
+                        return null;
+                    }
+                    return chain.proceed();
+                }
+            });
+            hooked++;
+        } catch (Throwable ignored) {
+        }
+
+        debugMark("back-hook-count-" + hooked);
+        sink.log(Log.INFO, TAG, "back interceptor hooked " + hooked);
+    }
+
     private static void installLongPressProbe(final XposedInterface xposed,
                                               final CcBigCardCorner.LogSink sink) {
         try {
@@ -1121,6 +1208,48 @@ final class CcGroupExpand {
             } catch (Throwable t) {
                 debugMark("state-hook-no-class");
             }
+            // ── 关键：br 上挂长按，弹出二级菜单（MiniHub）
+            //   ⚠ 必须把 br 设成 clickable，否则长按事件收不到
+            //     （AGENTS.md 第五条坑：不要往 brContainer 加 View，
+            //      要把 brContainer 自己设成 clickable）。
+            br.setClickable(true);
+            br.setLongClickable(true);
+            br.setOnLongClickListener(new android.view.View.OnLongClickListener() {
+                public boolean onLongClick(android.view.View v) {
+                    try {
+                        // ⚠ 用 getRootView() 拿最顶层容器，
+                        //   它一定是 NotificationShadeWindowView（全屏 1440x3168），
+                        //   加进去的二级页面才不会被裁剪。
+                        android.view.View root = v.getRootView();
+                        if (root == null) root = v;
+                        debugMark("minihub-root-"
+                                + root.getClass().getSimpleName()
+                                + "-" + root.getWidth() + "x" + root.getHeight());
+                        MiniHub.ensureLoaded(v.getContext());
+                        MiniHub.setQsRoot(root);
+                        // ⚠ 只走自建路径。
+                        //   vivo 的 showDetailDialog(tileId) 已证明无法注入自定义内容
+                        //   （mDetailLayout 恒为 null），不再尝试。
+                        MiniHub.openFrom(v, root, v.getContext());
+                    } catch (Throwable t) {
+                        debugMark("minihub-launch-fail");
+                    }
+                    return true;      // 吃掉事件，不触发原生的飞行模式长按
+                }
+            });
+            debugMark("minihub-longpress-armed");
+
+            // 一次性探测 vivo 的详情对话框 API。
+            // ⚠ ClassLoader 必须用 groupView 的（插件 loader）；
+            //   br 是 FrameLayout，loader 是 boot，拿不到插件类
+            //   （AGENTS.md：state-hook-no-class 同源问题）。
+            try {
+                ClassLoader pcl = groupView.getClass().getClassLoader();
+                sPluginClForHub = pcl;
+                MiniHub.probeDetailApi(pcl);
+            } catch (Throwable ignored) {
+            }
+
             sink.log(Log.INFO, TAG, "mini cluster applied to " + br.getWidth()
                     + "x" + br.getHeight());
             debugMark("mini-applied");
@@ -1131,6 +1260,13 @@ final class CcGroupExpand {
     }
 
     private static CcMiniCluster sMini;
+    /** 插件 ClassLoader（长按打开 MiniHub 时要用）。 */
+    private static ClassLoader sPluginClForHub;
+
+    /** 供 MiniHub 取插件 ClassLoader。 */
+    static ClassLoader pluginClassLoaderForHub() {
+        return sPluginClForHub;
+    }
     private static boolean sMiniApplied;
 
     /**

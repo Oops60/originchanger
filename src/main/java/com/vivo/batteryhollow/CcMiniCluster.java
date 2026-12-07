@@ -39,9 +39,14 @@ import android.graphics.RectF;
 final class CcMiniCluster extends android.graphics.drawable.Drawable {
 
     /**
-     * 四格顺序（保持原有顺序，不按 iOS 重排）：
-     *   左上 = 蓝牙    右上 = 蜂窝
-     *   左下 = WLAN    右下 = 热点
+     * 四个小圆 —— 不写死内容，由 MiniHub 的后 4 个位置（3~6）决定。
+     *
+     * 用户要求（2026-12-07）：
+     *   一级菜单连接中心的大圆 = MiniHub 位置 1~3
+     *   这四个小圆              = MiniHub 位置 4~7
+     *
+     * Slot 保留四种图形类型用于绘制，具体是哪枚磁贴由
+     * MiniHub.miniTileId(i) 决定。
      */
     enum Slot { BLUETOOTH, CELLULAR, WIFI, HOTSPOT }
 
@@ -118,15 +123,40 @@ final class CcMiniCluster extends android.graphics.drawable.Drawable {
         float top = bounds.top + (h - cluster) / 2f;
 
         int sc = canvas.saveLayerAlpha(bounds, alpha);
-        Slot[] slots = Slot.values();
         for (int i = 0; i < SLOT_COUNT; i++) {
             int col = i % 2;
             int row = i / 2;
             float cx = left + col * (d + gap) + r;
             float cy = top + row * (d + gap) + r;
-            drawSlot(canvas, slots[i], cx, cy, r);
+            // ⚠ 内容由 MiniHub 的后 4 个位置决定（用户要求），
+            //   不再写死 Slot 顺序。
+            int tileId = MiniHub.miniTileId(i);
+            Slot slot = slotForTile(tileId);
+            boolean isOn = MiniHub.miniEnabled(i);
+            drawSlotWithState(canvas, slot, isOn, cx, cy, r);
         }
         canvas.restoreToCount(sc);
+    }
+
+    /** 磁贴 id → 用哪种图形画（没有对应图形就用通用圆点）。 */
+    private static Slot slotForTile(int tileId) {
+        switch (tileId) {
+            case 1:  return Slot.WIFI;          // wifi
+            case 2:  return Slot.BLUETOOTH;     // 蓝牙
+            case 3:  return Slot.CELLULAR;      // 移动数据
+            case 4:  return Slot.HOTSPOT;       // 热点
+            default: return Slot.WIFI;
+        }
+    }
+
+    /** 按外部传入的状态画（取代读内部 on[] 的旧路径）。 */
+    private void drawSlotWithState(Canvas canvas, Slot slot, boolean isOn,
+                                   float cx, float cy, float r) {
+        circlePaint.setColor(isOn ? onColor(slot) : OFF_BG);
+        canvas.drawCircle(cx, cy, r, circlePaint);
+        glyphPaint.setColor(isOn ? GLYPH_ON : GLYPH_OFF);
+        glyphPaint.setStrokeWidth(Math.max(1.4f, r * 0.22f));
+        drawGlyph(canvas, slot, cx, cy, r * GLYPH_RATIO);
     }
 
     private void drawSlot(Canvas canvas, Slot slot, float cx, float cy, float r) {

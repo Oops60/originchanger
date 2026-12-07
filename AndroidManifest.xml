@@ -12,9 +12,10 @@
         android:description="@string/xposed_description"
         android:hasCode="true"
         android:supportsRtl="true">
-        <!-- 设置面板（Glassmio / Compose）：桌面入口。
+        <!-- 设置面板（Glassmio / Compose）：桌面入口，也是唯一的用户界面。
              固定竖屏：这个页面是 iPhone 式单列设置，横屏既没有意义，
-             还会让 Glassmio 的底栏和大地图布局走偏。 -->
+             还会让 Glassmio 的底栏和大地图布局走偏。
+             二级菜单布局已并入本页的「二级菜单」Tab。 -->
         <activity
             android:name=".SettingsActivity"
             android:exported="true"
@@ -27,6 +28,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 旧的二级菜单布局页：功能已并入 SettingsActivity 的「二级菜单」Tab。
+             保留注册只为兼容已存在的桌面快捷方式，不再作为入口暴露。 -->
+        <activity
+            android:name=".MiniHubLayoutActivity"
+            android:exported="false"
+            android:label="实测布局"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
         <!-- 无 USB 时的自愈入口：从设置面板进入，普通 Activity，不依赖框架注入 -->
         <activity
