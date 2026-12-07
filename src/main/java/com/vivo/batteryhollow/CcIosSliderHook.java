@@ -60,13 +60,39 @@ public final class CcIosSliderHook {
             xposed.hook(setup).intercept(new XposedInterface.Hooker() {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                    Object r = chain.proceed();   // 原生先正常挂载
+                    Object self = chain.getThisObject();
+
+                    // ── 在原生挂载**之前**先尝试隐藏 ──────────────────
+                    // setupContainer() 内部才创建 realView 并 addView，
+                    // 所以这里通常还拿不到；拿到就顺手隐藏，拿不到也无所谓，
+                    // 真正的保证在下面 proceed() 之后、叠加自绘层之前。
+                    View earlyReal = null;
+                    if (self instanceof ViewGroup) {
+                        try {
+                            earlyReal = getRealView(self);
+                            if (earlyReal != null && isSlider(earlyReal, pluginCl)) {
+                                earlyReal.setVisibility(View.INVISIBLE);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+
+                    Object r = chain.proceed();   // 原生正常挂载
+
                     try {
-                        Object self = chain.getThisObject();
                         if (self instanceof ViewGroup) {
+                            ViewGroup container = (ViewGroup) self;
                             View realView = getRealView(self);
+                            if (realView == null) realView = earlyReal;
+
+                            if (realView != null && isSlider(realView, pluginCl)) {
+                                // ★ 顺序很关键：先隐藏原生、再加自绘层。
+                                //   反过来的话，这一帧里原生滑条已经参与了测量和绘制，
+                                //   下一帧自绘层把它盖住 → 视觉上就是「滑条弹跳」。
+                                realView.setVisibility(View.INVISIBLE);
+                            }
                             if (realView != null) {
-                                overlaySlider((ViewGroup) self, realView, pluginCl, sink);
+                                overlaySlider(container, realView, pluginCl, sink);
                             }
                         }
                     } catch (Throwable t) {
@@ -80,6 +106,27 @@ public final class CcIosSliderHook {
             sink.log(Log.WARN, TAG, "CcIosSliderHook install skip: " + t);
         }
     }
+
+    /** 判断是否亮度 / 音量滑条（提前隐藏要用，失败一律返回 false 保持原样）。 */
+    private static boolean isSlider(View v, ClassLoader pluginCl) {
+        try {
+            Class<?> brightness = Class.forName(CLS_BRIGHTNESS, false, pluginCl);
+            Class<?> volume = Class.forName(CLS_VOLUME, false, pluginCl);
+            return brightness.isInstance(v) || volume.isInstance(v);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 容器上标记「已经叠加过自绘滑条」的 tag key。
+     *
+     * 不能用 WeakHashMap 当唯一依据：控制中心每次下拉都会重建视图树，
+     * realView 是新对象，WeakHashMap 查不到 → 每次都重新叠加一层。
+     * 容器里堆了两三个 MATCH_PARENT 的子 View，布局高度被反复撑开，
+     * 表现出来就是「每次下拉滑条都放大弹跳」。
+     */
+    private static final int TAG_OVERLAID = "originchanger.slider.overlaid".hashCode();
 
     /** 反射取桥接容器的真实 View（getRealView()）。 */
     private static View getRealView(Object bridgeContainer) {
@@ -109,6 +156,26 @@ public final class CcIosSliderHook {
             final boolean isVolume = volumeCls.isInstance(realView);
             if (!isBrightness && !isVolume) return;   // 不是亮度/音量（如 IoT/媒体），跳过
 
+            // ★ 同一个容器只允许挂一层自绘滑条。
+            //   控制中心每次下拉都会重建视图树、setupContainer 重跑，
+            //   若每次都 addView 一层 MATCH_PARENT 的自绘滑条，
+            //   容器里会越堆越多、布局被反复撑开 → 每下拉一次就弹跳一次。
+            Object done = container.getTag(TAG_OVERLAID);
+            if (done instanceof Boolean && (Boolean) done) {
+                // 已经处理过：只要保证原生层仍是隐藏的即可，不再加 View
+                if (realView.getVisibility() != View.INVISIBLE) {
+                    realView.setVisibility(View.INVISIBLE);
+                }
+                return;
+            }
+            // 清掉历史上可能残留的自绘层（例如容器复用时的旧子 View）
+            for (int i = container.getChildCount() - 1; i >= 0; i--) {
+                View child = container.getChildAt(i);
+                if (child instanceof CcIosSliderView) {
+                    container.removeViewAt(i);
+                }
+            }
+
             Context ctx = realView.getContext();
             final CcIosSliderView slider = new CcIosSliderView(
                     ctx, CcIosSliderView.ORIENTATION_VERTICAL);
@@ -131,7 +198,7 @@ public final class CcIosSliderHook {
                 }
             });
 
-            // 原生滑条隐藏（仍挂载），自绘填满
+            // 原生滑条隐藏（仍挂载，保持取值链路），自绘填满
             realView.setVisibility(View.INVISIBLE);
             OVERLAID.put(realView, Boolean.TRUE);
 
@@ -139,6 +206,8 @@ public final class CcIosSliderHook {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT);
             container.addView(slider, lp);
+            // 标记容器已处理：下次 setupContainer 直接跳过，不再叠加
+            container.setTag(TAG_OVERLAID, Boolean.TRUE);
             MIRROR.put(realView, slider);
             sink.log(Log.INFO, TAG, "slider overlaid: "
                     + (isBrightness ? "brightness" : "volume"));

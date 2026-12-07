@@ -59,6 +59,15 @@ final class CcSliderStyler {
     private static final int TRACK_LIGHT = 0x16000000;
     private static final int TRACK_DARK  = 0x33FFFFFF;
 
+    /**
+     * View tag key：记录滑条容器已经应用过的胶囊高度。
+     *
+     * 用 tag 而不是静态 Map，是因为 tag 挂在 View 自己身上：
+     * 容器被回收/重建时随之消失，不会像静态 Map 那样留下失效引用。
+     */
+    private static final int TAG_HEIGHT_APPLIED =
+            "originchanger.slider.height".hashCode();
+
     interface LogSink {
         void log(int priority, String tag, String msg);
     }
@@ -109,8 +118,13 @@ final class CcSliderStyler {
                         int track = (ctx != null && isDarkMode(ctx)) ? TRACK_DARK : TRACK_LIGHT;
                         Object r = chain.proceed(new Object[]{FILL, track});
                         // 顺带补厚度：updateColor 在 inflate + 每次 themes/系统回调都触发，
-                        // 比 onFinishInflate（仅首次 inflate，亮度条会早于 hook 安装而漏）
-                        // 可靠。从 seekbar 上溯到滑条容器按类名设对应厚度。
+                        // 比 onFinishInflate（仅首次 inflate，亮度条会早于 hook 安装而漏）可靠。
+                        //
+                        // ⚠ 这里只应在「尺寸还没定下来」时动手。下拉展开动画期间
+                        //   updateColor 会连续触发，如果每次都去碰 LayoutParams，
+                        //   就会呈现「滑条放大弹跳」。applyCapsuleThickness 内部用
+                        //   View tag 做了严格幂等，命中过一次之后直接 return，
+                        //   不会在动画路径上产生任何布局请求。
                         if (self instanceof View) applyCapsuleThickness((View) self);
                         return r;
                     } catch (Throwable t) {
@@ -158,19 +172,28 @@ final class CcSliderStyler {
         }
     }
 
-    /** 把滑条厚度改为胶囊高度（幂等） */
+    /**
+     * 把滑条厚度改为胶囊高度（严格幂等）。
+     *
+     * 与 [applyCapsuleThickness] 使用同一个 tag key 记录，避免两条路径
+     * 各自认一套状态、互相把高度改来改去（那是下拉弹跳的另一个来源）。
+     */
     private static void setCapsuleHeight(View slider, int heightDp, String kind) {
         try {
             Context ctx = slider.getContext();
             if (ctx == null) return;
+            int h = dp(ctx, heightDp);
+            Object done = slider.getTag(TAG_HEIGHT_APPLIED);
+            if (done instanceof Integer && (Integer) done == h) return;
+
             ViewGroup.LayoutParams lp = slider.getLayoutParams();
             if (lp == null) return;
-            int h = dp(ctx, heightDp);
             if (lp.height != h) {
                 lp.height = h;
                 slider.setLayoutParams(lp);
                 mark("height-" + kind);
             }
+            slider.setTag(TAG_HEIGHT_APPLIED, h);
         } catch (Throwable t) {
             Safety.fail("cc-slider-height-" + kind, t);
             mark("fail-height-" + kind + ":" + t.getClass().getSimpleName());
@@ -181,6 +204,19 @@ final class CcSliderStyler {
      * 从 seekbar 上溯到滑条容器，按容器类名设对应厚度。
      * updateColor 每次主题/系统回调都触发，比 onFinishInflate 可靠（后者仅首次 inflate，
      * 亮度条 inflate 早于 hook 安装会漏）。幂等：高度已对就不动。
+     */
+    /**
+     * 从 seekbar 上溯到滑条容器，按容器类名设对应厚度。
+     *
+     * updateColor 在 inflate 后、以及每次主题/系统色回调时都会重跑，
+     * 所以这里**必须严格幂等且发布后不再改动**，否则下拉控制中心的
+     * 展开动画期间会被反复调用 → 每帧都 setLayoutParams → 高度被来回撑开收缩，
+     * 用户看到的就是「滑条放大弹跳」。
+     *
+     * 三重保护：
+     *   1. tag 记忆：容器上记下已应用的高度，相同就直接返回
+     *   2. 值比较：LayoutParams 高度已经对了也直接返回
+     *   3. 只改高度：width 一律不碰（宽度归网格管，改了会破坏布局）
      */
     private static void applyCapsuleThickness(View seekbar) {
         try {
@@ -199,14 +235,28 @@ final class CcSliderStyler {
             } else {
                 return;
             }
+            int h = dp(ctx, hdp);
+
             ViewGroup.LayoutParams lp = p.getLayoutParams();
             if (lp == null) return;
-            int h = dp(ctx, hdp);
-            if (lp.height != h) {
-                lp.height = h;
-                p.setLayoutParams(lp);
-                mark("height2-" + kind);
+
+            // 保护 1：高度已经正确 → 记一下 tag 直接走。
+            // 下拉动画期间 updateColor 会反复触发，这里是绝大多数情况的出口，
+            // 不产生任何 setLayoutParams，也就不会有多余的布局请求。
+            if (lp.height == h) {
+                if (!(p.getTag(TAG_HEIGHT_APPLIED) instanceof Integer)) {
+                    p.setTag(TAG_HEIGHT_APPLIED, h);
+                }
+                return;
             }
+
+            // 保护 2：我们改过、但高度又被系统改回去了（容器重建 LayoutParams 时会发生）。
+            // 这种情况下**必须**再改一次，否则滑条会一直停留在原生厚度。
+            // 只在值真的不对时才动，动画每帧高度是对的就走上面的分支。
+            lp.height = h;   // 只改高度，width 归网格管
+            p.setLayoutParams(lp);
+            p.setTag(TAG_HEIGHT_APPLIED, h);
+            mark("height2-" + kind);
         } catch (Throwable t) {
             Safety.fail("cc-slider-thick", t);
         }

@@ -169,12 +169,13 @@ final class CcDetailSliderShape {
                         if (!CLS_BRIGHT_DETAIL.equals(cn) && !CLS_VOLUME_DETAIL.equals(cn)) {
                             return r;
                         }
-                        v.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                applySize(v, sink);
-                            }
-                        });
+                        // ★ 必须同步改 LayoutParams，不能 post 到下一帧。
+                        //   onAttachedToWindow 时还没 measure/layout，此时改尺寸
+                        //   会直接参与这一次布局，用户看到的就是最终尺寸。
+                        //   以前用 v.post() 推迟一帧 → 滑条先按系统原尺寸画一帧
+                        //   （约 110x300dp 的偏方形状），下一帧才被改成 120x300dp
+                        //   的完整胶囊，视觉上就是「下拉时滑条放大弹跳」。
+                        applySize(v, sink);
                     } catch (Throwable t) {
                         Safety.fail("detail-size", t);
                     }
@@ -196,21 +197,30 @@ final class CcDetailSliderShape {
             float d = v.getResources().getDisplayMetrics().density;
             int wantW = Math.round(DETAIL_W_DP * d);
             int wantH = Math.round(DETAIL_H_DP * d);
-            if (lp.width == wantW && lp.height == wantH) {
-                forceRadius(v, wantW, sink);
-                return;
+
+            if (lp.width != wantW || lp.height != wantH) {
+                int oldW = lp.width;
+                int oldH = lp.height;
+                lp.width = wantW;
+                lp.height = wantH;
+                v.setLayoutParams(lp);
+                if (sizeLog++ < LOG_LIMIT) {
+                    sink.log(Log.INFO, TAG, v.getClass().getSimpleName()
+                            + " size " + oldW + "x" + oldH + " -> " + wantW + "x" + wantH
+                            + " (" + DETAIL_W_DP + "x" + DETAIL_H_DP + "dp)");
+                }
             }
-            int oldW = lp.width;
-            int oldH = lp.height;
-            lp.width = wantW;
-            lp.height = wantH;
-            v.setLayoutParams(lp);
-            if (sizeLog++ < LOG_LIMIT) {
-                sink.log(Log.INFO, TAG, v.getClass().getSimpleName()
-                        + " size " + oldW + "x" + oldH + " -> " + wantW + "x" + wantH
-                        + " (" + DETAIL_W_DP + "x" + DETAIL_H_DP + "dp)");
-            }
-            forceRadius(v, wantW, sink);
+
+            // 半径要等这一帧布局完成、mRealRadius 被系统写过之后再覆盖，
+            // 否则我们的值会被系统赋值覆盖掉（attach 阶段字段通常还是 0）。
+            // 这一步纯粹是圆角微调，晚一帧不会造成尺寸跳变。
+            final int widthPx = wantW;
+            v.post(new Runnable() {
+                @Override
+                public void run() {
+                    forceRadius(v, widthPx, sink);
+                }
+            });
         } catch (Throwable t) {
             Safety.fail("detail-size-apply", t);
         }
