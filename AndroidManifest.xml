@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools"
     package="com.vivo.batteryhollow"
     android:versionCode="102"
     android:versionName="1.0.102">
@@ -8,22 +7,16 @@
     <!-- 自愈需要开机 / 覆盖安装后自动触发；普通权限，无需动态申请 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- 二级菜单布局要在设置页（app 进程）和 SystemUI 之间同步，
-         两边都能访问的位置只有 /sdcard。目标 SDK 36 受分区存储限制，
-         这里申请旧式外部存储访问 + 所有文件管理权限。
-         自己取舍：这是模块类 app，本来就要写系统数据，代价可以接受。 -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-    <uses-permission
-        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage" />
+    <!-- 二级菜单布局的跨进程同步**不需要任何存储权限**：
+         app 把配置写进自己的 files 目录并设成 0644，
+         SystemUI（system uid）直接读该路径。
+         见 MiniHub.APP_STATE_PATH。 -->
 
     <application
         android:label="@string/app_name"
         android:description="@string/xposed_description"
         android:hasCode="true"
-        android:supportsRtl="true"
-        android:requestLegacyExternalStorage="true">
+        android:supportsRtl="true">
         <!-- 设置面板（Glassmio / Compose）：桌面入口，也是唯一的用户界面。
              固定竖屏：这个页面是 iPhone 式单列设置，横屏既没有意义，
              还会让 Glassmio 的底栏和大地图布局走偏。

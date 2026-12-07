@@ -419,34 +419,45 @@ final class MiniHub {
     // 持久化
     // ══════════════════════════════════════════════════════════════
 
-    /** 两个进程都能访问的中转目录（SystemUI 侧原本就用 /sdcard 写诊断文件）。 */
-    private static final String SHARED_PATH = "/sdcard/originchanger/minihub.txt";
+    /** 设置页（app 进程）与 SystemUI 之间的约定文件名。 */
+    private static final String FILE_NAME = "minihub.txt";
+
+    /** 注册包名，同时是 app 私有目录的路径片段。 */
+    private static final String PKG = "com.vivo.batteryhollow";
 
     /**
-     * 状态文件候选路径，按优先级排列。
+     * SystemUI 侧读取用的绝对路径。
      *
-     * 原先只写 SystemUI 私有的 user_de 目录，但设置页跑在 app 进程里，
-     * 没有那个目录的写权限；save() 又把异常吞掉 —— 用户改完布局、退出重进就丢了。
+     * 为什么是这里：模块寄生在 SystemUI 里，**不该为了同步几十字节的布局配置
+     * 去向用户申请 MANAGE_EXTERNAL_STORAGE**（所有文件访问权限）。
+     * 正确的方向是反过来 —— 让宿主进程来读属于本模块自己的配置：
      *
-     * 现在「谁写得了就写谁」，写入时全部尝试，读取时取第一个有效的：
-     *   1. /sdcard/originchanger/minihub.txt —— 两个进程都能读写，
-     *      这是跨进程同步真正生效的那一份
-     *   2. app 自己的 files 目录 —— app 进程必可写，做兜底
-     *   3. SystemUI 的 user_de 目录 —— SystemUI 侧原有位置，保持兼容
+     *   · app 进程把文件写成 0644（见 save() 的 setReadable）
+     *   · SystemUI 是 system uid，读 0644 没问题
+     *   · 全程不需要任何存储权限
      *
-     * 读取顺序与写入顺序相反：先看共享中转，再看自己私有，
-     * 最后才回落到原位置，避免旧数据盖掉用户刚改的结果。
+     * 这也和模块里 SelfHeal 用 `chmod 644` 放开诊断文件的做法一致。
+     * 注意用 /data/user/0 而不是 /data/data（后者是符号链接，早期启动阶段可能不可用）。
+     */
+    static final String APP_STATE_PATH =
+            "/data/user/0/" + PKG + "/files/" + FILE_NAME;
+
+    /**
+     * 读取顺序：先看 app 写的（设置页改的就是这份），
+     * 再回落到 SystemUI 自己的旧位置（兼容老数据）。
+     *
+     * 写入只写 app 私有目录 —— 那是设置页唯一保证可写的地方。
      */
     private static String[] statePaths(Context ctx) {
-        java.util.ArrayList<String> out = new java.util.ArrayList<>(3);
-        out.add(SHARED_PATH);
+        java.util.ArrayList<String> out = new java.util.ArrayList<>(2);
         try {
             java.io.File own = ctx.getFilesDir();
             if (own != null) {
-                out.add(new java.io.File(own, "minihub.txt").getAbsolutePath());
+                out.add(new java.io.File(own, FILE_NAME).getAbsolutePath());
             }
         } catch (Throwable ignored) {
         }
+        out.add(APP_STATE_PATH);
         out.add("/data/user_de/0/com.android.systemui/batteryhollow/minihub.txt");
         return out.toArray(new String[0]);
     }
@@ -456,7 +467,10 @@ final class MiniHub {
      *   order=0,1,2,3,4,5,6
      *   enabled=1,1,1,1,1,1,1
      *
-     * 依次尝试每个候选路径，只要有**一个**写成功就返回 true，
+     * 写到 app 私有目录，**然后把权限放成 0644**，这样 SystemUI（system uid）
+     * 能直接读 —— 全程不需要任何存储权限。
+     *
+     * 依次尝试每个候选路径，只要有一个写成功就返回 true，
      * 全失败才返回 false —— 调用方据此给用户提示。
      */
     static synchronized boolean save(Context ctx) {
@@ -490,6 +504,10 @@ final class MiniHub {
                 } finally {
                     out.close();
                 }
+                // 让 SystemUI / system uid 可读。setReadable(true, false)
+                // 等价于 chmod 644：owner 可读写、group 和 other 只读。
+                // app 进程对自己 files 下的文件有这个权限，不需要 root。
+                f.setReadable(true, false);
                 any = true;
             } catch (Throwable ignored) {
                 // 这个路径写不了，换下一个
