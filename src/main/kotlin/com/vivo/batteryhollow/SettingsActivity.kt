@@ -237,15 +237,31 @@ private fun MiniHubSlotList() {
     val count = MiniHub.SLOT_COUNT
     // revision 只用于触发重组：真正数据仍在 MiniHub 里
     var revision by remember { mutableIntStateOf(0) }
+    // 最近一次保存结果：false 时给用户明确提示，不再静默丢弃
+    var savedOk by remember { mutableStateOf(true) }
 
     @Suppress("UNUSED_EXPRESSION")
     revision // 读取以建立订阅
 
-    val refresh = { revision++ }
+    fun persist() {
+        savedOk = MiniHub.save(ctx)
+        revision++
+    }
 
     androidx.compose.foundation.layout.Column(
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        if (!savedOk) {
+            GlasmioGroupedList {
+                GlasmioListRow(
+                    "保存失败",
+                    subtitle = "改动只在本次运行有效，重启后恢复默认",
+                    systemName = "exclamationmark.triangle",
+                    titleColor = androidx.compose.ui.graphics.Color(0xFFFF453A),
+                    showTopSeparator = false,
+                )
+            }
+        }
         for (slot in 0 until count) {
             val tileId = MiniHub.tileIdAt(slot)
             val on = MiniHub.enabledAt(slot)
@@ -259,8 +275,7 @@ private fun MiniHubSlotList() {
                     checked = on,
                     onCheckedChange = { next ->
                         MiniHub.setEnabled(slot, next)
-                        MiniHub.save(ctx)
-                        refresh()
+                        persist()
                     },
                     showTopSeparator = false,
                 )
@@ -270,8 +285,7 @@ private fun MiniHubSlotList() {
                         systemName = "chevron.up",
                         onClick = {
                             MiniHub.swap(slot, slot - 1)
-                            MiniHub.save(ctx)
-                            refresh()
+                            persist()
                         },
                     )
                 }
@@ -282,8 +296,7 @@ private fun MiniHubSlotList() {
                         showTopSeparator = slot > 0,
                         onClick = {
                             MiniHub.swap(slot, slot + 1)
-                            MiniHub.save(ctx)
-                            refresh()
+                            persist()
                         },
                     )
                 }

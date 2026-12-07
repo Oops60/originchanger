@@ -419,16 +419,48 @@ final class MiniHub {
     // 持久化
     // ══════════════════════════════════════════════════════════════
 
-    private static String stateFile(Context ctx) {
-        return "/data/user_de/0/com.android.systemui/batteryhollow/minihub.txt";
+    /** 两个进程都能访问的中转目录（SystemUI 侧原本就用 /sdcard 写诊断文件）。 */
+    private static final String SHARED_PATH = "/sdcard/originchanger/minihub.txt";
+
+    /**
+     * 状态文件候选路径，按优先级排列。
+     *
+     * 原先只写 SystemUI 私有的 user_de 目录，但设置页跑在 app 进程里，
+     * 没有那个目录的写权限；save() 又把异常吞掉 —— 用户改完布局、退出重进就丢了。
+     *
+     * 现在「谁写得了就写谁」，写入时全部尝试，读取时取第一个有效的：
+     *   1. /sdcard/originchanger/minihub.txt —— 两个进程都能读写，
+     *      这是跨进程同步真正生效的那一份
+     *   2. app 自己的 files 目录 —— app 进程必可写，做兜底
+     *   3. SystemUI 的 user_de 目录 —— SystemUI 侧原有位置，保持兼容
+     *
+     * 读取顺序与写入顺序相反：先看共享中转，再看自己私有，
+     * 最后才回落到原位置，避免旧数据盖掉用户刚改的结果。
+     */
+    private static String[] statePaths(Context ctx) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>(3);
+        out.add(SHARED_PATH);
+        try {
+            java.io.File own = ctx.getFilesDir();
+            if (own != null) {
+                out.add(new java.io.File(own, "minihub.txt").getAbsolutePath());
+            }
+        } catch (Throwable ignored) {
+        }
+        out.add("/data/user_de/0/com.android.systemui/batteryhollow/minihub.txt");
+        return out.toArray(new String[0]);
     }
 
     /**
-     * 存盘格式（纯文本，一行）：
+     * 存盘格式（纯文本，两行）：
      *   order=0,1,2,3,4,5,6
      *   enabled=1,1,1,1,1,1,1
+     *
+     * 依次尝试每个候选路径，只要有**一个**写成功就返回 true，
+     * 全失败才返回 false —— 调用方据此给用户提示。
      */
-    static synchronized void save(Context ctx) {
+    static synchronized boolean save(Context ctx) {
+        String body;
         try {
             StringBuilder sb = new StringBuilder();
             sb.append("order=");
@@ -441,23 +473,42 @@ final class MiniHub {
                 if (i > 0) sb.append(',');
                 sb.append(sEnabled[i] ? 1 : 0);
             }
-            File f = new File(stateFile(ctx));
-            File dir = f.getParentFile();
-            if (dir != null && !dir.exists()) dir.mkdirs();
-            FileOutputStream out = new FileOutputStream(f, false);
-            try {
-                out.write(sb.toString().getBytes("UTF-8"));
-            } finally {
-                out.close();
-            }
-        } catch (Throwable ignored) {
+            body = sb.toString();
+        } catch (Throwable t) {
+            return false;
         }
+
+        boolean any = false;
+        for (String path : statePaths(ctx)) {
+            try {
+                File f = new File(path);
+                File dir = f.getParentFile();
+                if (dir != null && !dir.exists()) dir.mkdirs();
+                FileOutputStream out = new FileOutputStream(f, false);
+                try {
+                    out.write(body.getBytes("UTF-8"));
+                } finally {
+                    out.close();
+                }
+                any = true;
+            } catch (Throwable ignored) {
+                // 这个路径写不了，换下一个
+            }
+        }
+        return any;
     }
 
     private static void load(Context ctx) {
+        for (String path : statePaths(ctx)) {
+            if (loadFrom(path)) return;
+        }
+    }
+
+    /** 从给定路径读一次；读到有效内容返回 true。 */
+    private static boolean loadFrom(String path) {
         try {
-            File f = new File(stateFile(ctx));
-            if (!f.exists()) return;
+            File f = new File(path);
+            if (!f.exists() || !f.canRead()) return false;
             byte[] buf = new byte[(int) Math.min(f.length(), 4096)];
             FileInputStream in = new FileInputStream(f);
             int n;
@@ -466,8 +517,9 @@ final class MiniHub {
             } finally {
                 in.close();
             }
-            if (n <= 0) return;
+            if (n <= 0) return false;
             String txt = new String(buf, 0, n, "UTF-8");
+            boolean got = false;
             for (String line : txt.split("\n")) {
                 line = line.trim();
                 if (line.startsWith("order=")) {
@@ -485,7 +537,7 @@ final class MiniHub {
                             break;
                         }
                     }
-                    if (ok) sOrder = ord;
+                    if (ok) { sOrder = ord; got = true; }
                 } else if (line.startsWith("enabled=")) {
                     String[] parts = line.substring(8).split(",");
                     if (parts.length != SLOT_COUNT) continue;
@@ -494,9 +546,12 @@ final class MiniHub {
                         en[i] = "1".equals(parts[i].trim());
                     }
                     sEnabled = en;
+                    got = true;
                 }
             }
+            return got;
         } catch (Throwable ignored) {
+            return false;
         }
     }
 

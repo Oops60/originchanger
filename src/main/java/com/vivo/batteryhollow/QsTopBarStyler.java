@@ -519,6 +519,8 @@ final class QsTopBarStyler {
      */
     private static void centerPrivacyNotice(final View root) {
         try {
+            // 横屏不做隐私提示居中（居中位置是竖屏量出来的）
+            if (!isPortrait(root)) return;
             // ⚠ 加固：不靠「全局只装一次」的布尔短路。
             //   vivo 可能重建整棵 QS 树（主题切换 / 面板重建 / 配置变更），
             //   旧的 host / chip 都成了游离对象。所以这里比对 **root 实例**：
@@ -906,6 +908,8 @@ final class QsTopBarStyler {
 
     private static void alignButtonsToCards(View setting, View edit, View root) {
         try {
+            // 横屏不做按钮对齐（磁贴边缘 139/1300 是竖屏布局的实测值）
+            if (!isPortrait(root)) return;
             int screenW = root.getWidth() > 0 ? root.getWidth() : 1440;
 
             // 磁贴区左右边缘：优先用缓存
@@ -1281,6 +1285,8 @@ final class QsTopBarStyler {
      */
     private static void alignSliderBottom(View root) {
         try {
+            // 横屏不做滑条对齐（目标底边 1723 是竖屏实测值）
+            if (!isPortrait(root)) return;
             int targetBottom = findSleepTileBottom(root);
             if (targetBottom <= 0) return;
             int wantBottom = targetBottom + SLIDER_EXTRA_PX;
