@@ -275,6 +275,20 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "tile glass install failed: " + t);
         }
+        // 原生级重构探测：插件 ClassLoader 就绪后 dump TileLayoutConfig
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                TileModelProbe.install(api, cl, new TileModelProbe.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "tile model probe failed: " + t);
+        }
         // 四宫格扩展（集成自 qscard）：插件 ClassLoader 就绪后一并安装
         try {
             XposedInterface api = sXposed;

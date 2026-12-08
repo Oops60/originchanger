@@ -91,14 +91,14 @@ final class MiniHub {
             "airplane", "wifi", "bluetooth", "cellular",
             "hotspot", "location", "vibrate", "silent",
             "sleep", "dnd", "flashlight", "screenrecord",
-            "eyecare", "rotation"
+            "eyecare", "rotation", "interconnect"
     };
 
     static final String[] TILE_NAMES = {
             "飞行模式", "WLAN", "蓝牙", "移动数据",
             "个人热点", "定位服务", "振动模式", "静音模式",
             "睡眠", "免打扰", "手电筒", "录屏",
-            "护眼模式", "竖屏锁定"
+            "护眼模式", "竖屏锁定", "vivo互传"
     };
 
     // ── 运行时状态 ──────────────────────────────────────────────
@@ -325,7 +325,25 @@ final class MiniHub {
 
     /** 默认顺序：前三个给一级菜单，后四个给小磁贴。 */
     private static int[] defaultOrder() {
-        return new int[]{0, 1, 2, 3, 4, 5, 6};   // airplane, wifi, bluetooth, cellular, hotspot, location, vibrate
+        // ══════════════════════════════════════════════════════════
+        // 默认布局（2026-12-08 用户最终要求）
+        // ══════════════════════════════════════════════════════════
+        //  连接区结构（一级控制中心 2x2 卡片）：
+        //    ├ 大圆1 WiFi      ┐
+        //    ├ 大圆2 蓝牙      ├→ 对应二级菜单**前三个位置**
+        //    ├ 大圆3 移动数据  ┘
+        //    └ 概览区（4 个小圆）← 由二级菜单**后四个位置**决定
+        //
+        //  位置序列 4x1, 2x2, 2x2, 2x2, 2x2, 4x1, 4x1：
+        //    [0] 4x1  WiFi       (1)  ← 连接区大圆1
+        //    [1] 2x2  蓝牙       (2)  ← 连接区大圆2
+        //    [2] 2x2  移动数据   (3)  ← 连接区大圆3
+        //    [3] 2x2  热点       (4)  ┐
+        //    [4] 2x2  定位       (5)  ├ 概览区（MINI_SLOTS）
+        //    [5] 4x1  互传      (14)  │
+        //    [6] 4x1  飞行模式   (0)  ┘
+        // ══════════════════════════════════════════════════════════
+        return new int[]{1, 2, 3, 4, 5, 14, 0};
     }
 
     private static boolean[] defaultEnabled() {
@@ -357,6 +375,242 @@ final class MiniHub {
     /** 位置是否是通栏（4x1）。 */
     static boolean isWide(int slot) {
         return slot >= 0 && slot < SLOT_COUNT && WIDE[slot];
+    }
+
+    /**
+     * 后台预热 MiniHub 用到的类，减少长按时的主线程耗时。
+     * （2026-12-08 修「长按卡死」）
+     */
+    static void prewarmMiniHubClasses() {
+        try {
+            Class.forName("android.view.GestureDetector", false,
+                    MiniHub.class.getClassLoader());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 构建单个磁贴 View（供原生详情容器 NativeDetailContent 使用）。
+     *
+     * 与旧的 makeTile 是同一个实现 —— 只是把访问权限放开，
+     * 让原生容器路径能复用，不必重复写一套磁贴样式。
+     */
+    static View buildTileView(Context ctx, int slot) {
+        try {
+            return makeTile(ctx, slot);
+        } catch (Throwable t) {
+            CcGroupExpand.debugMarkStatic("buildtile-fail-" + slot);
+            return null;
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // 从 vivo 原生磁贴抓取真实图标
+    // ══════════════════════════════════════════════════════════════
+    //  用户要求：「里面的图标采用系统原生的」。
+    //  方案：二级菜单打开**之前**（一级内容还没被隐藏），
+    //  遍历 QS 面板里的原生磁贴 View，按 content-desc 匹配，
+    //  把它们的 ImageView.getDrawable() 缓存下来复用。
+    // ══════════════════════════════════════════════════════════════
+    private static final java.util.Map<String, android.graphics.drawable.Drawable> sIconCache =
+            new java.util.HashMap<>();
+
+    /** 从 root 子树里抓取所有原生磁贴图标，按 content-desc 关键字归类。 */
+    // ══════════════════════════════════════════════════════════════
+    // 从 vivo 原生磁贴抓取图标（2026-12-08 重写）
+    // ══════════════════════════════════════════════════════════════
+    //  实测 QS 控件树（/sdcard/qs_tree.txt）：
+    //    VivoEffectSimpleView            ← 磁贴卡片 w=553 h=562
+    //      └ VivoEffectRelativeLayout #root_view
+    //          ├ #top_group_content    ← 左上组
+    //          │   └ VivoQSIconViewImpl #vivo_icon_view w=203
+    //          │       └ SlashImageView #icon [WifiGlyphDrawable]   ← 图标本体
+    //          ├ #bottom_layout
+    //          │   └ ... #icon [BitmapDrawable 267x267]            ← 移动数据
+    //          └ #br_container
+    //              └ ... #icon [VectorDrawable 224x224]            ← 蓝牙
+    //
+    //  → 图标 = `#icon`（SlashImageView），统一 203x203。
+    //  抓取策略：找所有 #icon，按其在磁贴里的位置（左上/左下/右上/右下）
+    //  映射到对应磁贴类型。
+    // ══════════════════════════════════════════════════════════════
+    private static final java.util.List<android.graphics.drawable.Drawable> sCapturedIcons =
+            new java.util.ArrayList<>();
+    private static final java.util.List<String> sCapturedPos = new java.util.ArrayList<>();
+
+    static void captureNativeIcons(View root) {
+        if (root == null) return;
+        try {
+            sCapturedIcons.clear();
+            sCapturedPos.clear();
+            sIconCache.clear();
+            sEffectViews = 0;
+
+            // 找磁贴卡片：所有 VivoEffectSimpleView 且子里有 #root_view
+            collectTiles(root, 0);
+
+            StringBuilder sb = new StringBuilder();
+            sb.append("effectViews=").append(sEffectViews).append(" tiles=").append(sCapturedIcons.size()).append('\n');
+            for (int i = 0; i < sCapturedIcons.size(); i++) {
+                android.graphics.drawable.Drawable d = sCapturedIcons.get(i);
+                sb.append("  ").append(i).append(": ").append(sCapturedPos.get(i))
+                  .append(" cls=").append(d == null ? "null" : d.getClass().getSimpleName())
+                  .append(" intrinsic=").append(d == null ? "-" : d.getIntrinsicWidth() + "x" + d.getIntrinsicHeight())
+                  .append('\n');
+            }
+            try {
+                java.io.FileOutputStream fo = new java.io.FileOutputStream("/sdcard/icon_capture.txt");
+                fo.write(sb.toString().getBytes("UTF-8"));
+                fo.close();
+            } catch (Throwable ignored) {
+            }
+            CcGroupExpand.debugMarkStatic("icons-cap-" + sIconCache.size());
+        } catch (Throwable t) {
+            CcGroupExpand.debugMarkStatic("icons-fail");
+        }
+    }
+
+    private static int sEffectViews;
+
+    /** 递归找磁贴卡片里的图标。 */
+    private static void collectTiles(View v, int depth) {
+        if (v == null || depth > 60) return;
+        String cn = v.getClass().getSimpleName();
+        // 类名可能带后缀，用 contains 匹配
+        if (cn.contains("VivoEffectSimpleView")) {
+            sEffectViews++;
+            if (v.getWidth() > 300 && v.getHeight() > 300) {
+                captureGridIcons(v, depth + 1);
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                collectTiles(g.getChildAt(i), depth + 1);
+            }
+        }
+    }
+
+    /** 在磁贴内按位置分区抓 #icon。 */
+    private static void captureGridIcons(View tile, int depth) {
+        captureZone(tile, "top", "W");
+        captureZone(tile, "bottom", "S");
+        captureZone(tile, "br_container", "E");
+    }
+
+    private static void captureZone(View v, String zoneIdName, String tag) {
+        View zone = findById(v, zoneIdName, 0);
+        if (zone == null) return;
+        android.graphics.drawable.Drawable d = findIconDrawable(zone, 0);
+        if (d != null) {
+            sCapturedIcons.add(d);
+            sCapturedPos.add(tag);
+        }
+    }
+
+    /** 找子树里的 #icon（SlashImageView）。 */
+    private static android.graphics.drawable.Drawable findIconDrawable(View v, int depth) {
+        if (v == null || depth > 12) return null;
+        if (v instanceof android.widget.ImageView) {
+            try {
+                int id = v.getId();
+                String name = "";
+                if (id != View.NO_ID) {
+                    String rn = v.getResources().getResourceName(id);
+                    if (rn != null) name = rn.substring(rn.indexOf('/') + 1);
+                }
+                if ("icon".equals(name)) {
+                    android.graphics.drawable.Drawable d = ((android.widget.ImageView) v).getDrawable();
+                    if (d != null) return d;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                android.graphics.drawable.Drawable d = findIconDrawable(g.getChildAt(i), depth + 1);
+                if (d != null) return d;
+            }
+        }
+        return null;
+    }
+
+    /** 按 id 名找 View。 */
+    private static View findById(View v, String idName, int depth) {
+        if (v == null || depth > 12) return null;
+        try {
+            int id = v.getId();
+            if (id != View.NO_ID) {
+                String rn = v.getResources().getResourceName(id);
+                if (rn != null && rn.endsWith("/" + idName)) return v;
+            }
+        } catch (Throwable ignored) {
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = findById(g.getChildAt(i), idName, depth + 1);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    /** 取缓存的图标（按抓取顺序）。 */
+    static android.graphics.drawable.Drawable capturedIcon(int index) {
+        if (index >= 0 && index < sCapturedIcons.size()) return sCapturedIcons.get(index);
+        return null;
+    }
+
+    /**
+     * 磁贴类型 → 抓取到的图标索引。
+     *   抓取顺序由 captureZone 决定：W(0), S(1), E(2)
+     *   vivo 2x2 连接组布局：左上 WLAN、左下 移动数据、右上 蓝牙
+     */
+    static int iconIndexFor(int tileId) {
+        switch (tileId) {
+            case 1: return 0;   // WLAN   ← W 区
+            case 3: return 1;   // 移动数据 ← S 区
+            case 2: return 2;   // 蓝牙   ← E 区
+            default: return -1;
+        }
+    }
+
+    static int capturedCount() {
+        return sCapturedIcons.size();
+    }
+
+
+    /**
+     * 磁贴类型 → 图标资源名。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 全部为**矢量图**（VectorDrawable），由用户提供的高精度位图
+     * 经 OpenCV findContours + approxPolyDP 描迹生成
+     * （2026-12-08，viewport 24x24，路径点 34~251）。
+     * ══════════════════════════════════════════════════════════════
+     */
+    static String tileIconRes(int tileId, boolean on) {
+        switch (tileId) {
+            case 0:  return "ic_airplane";    // 飞行模式
+            case 1:  return "ic_wifi";        // WLAN
+            case 2:  return "ic_bluetooth";   // 蓝牙
+            case 3:  return "ic_signal";      // 移动数据
+            case 4:  return on ? "ic_hotspot_on" : "ic_hotspot_off";
+            case 5:  return "ic_location";    // 定位服务
+            // ── 以下暂无矢量资源，回退自绘 ──────────────
+            case 6:  return null;             // 振动模式
+            case 7:  return null;             // 静音模式
+            case 8:  return null;             // 睡眠
+            case 9:  return null;             // 免打扰
+            case 10: return null;             // 手电筒
+            case 11: return null;             // 录屏
+            case 12: return null;             // 护眼模式
+            case 13: return null;             // 竖屏锁定
+            case 14: return "ic_interconnect";// vivo 互传
+            default: return null;
+        }
     }
 
     static String tileName(int id) {
@@ -595,6 +849,8 @@ final class MiniHub {
         try {
             // ⚠ 先真正隐藏一级控制中心内容（不是盖住），
             //   背景虚化保留 —— 用户明确要求「不要让我看见一级页面」。
+            // 先抓原生图标（此时一级内容还在），再隐藏
+            captureNativeIcons(host);
             hideQsContentForDetail(ctx);
 
             final FrameLayout root = new FrameLayout(ctx);
@@ -709,6 +965,15 @@ final class MiniHub {
     static void openFrom(final View origin, final View host, final Context ctx) {
         if (host == null || sOpen) return;
         ensureLoaded(ctx);
+        // ⚠ 打开前先把所有磁贴同步成系统真实状态（用户：不要摆设）
+        //   ⚠⚠ 必须在**任何绘制之前**完成，否则概览区会先画出旧图标、
+        //   过一会儿才变成正确的（用户反馈的时序问题）。
+        try {
+            syncRealStates(ctx);
+            // 同步完立即刷新概览区的绘制缓存
+            invalidateMiniCluster();
+        } catch (Throwable ignored) {
+        }
         try {
             final int[] oLoc = new int[2];
             int oW = 0, oH = 0;
@@ -724,6 +989,9 @@ final class MiniHub {
             CcGroupExpand.debugMarkStatic("openfrom-" + oLoc[0] + "x" + oLoc[1]
                     + "-" + oW + "x" + oH);
 
+            // ⚠ 先抓原生图标（此时一级内容还在），再隐藏
+            //   openFrom() 才是实际入口（CcGroupExpand:1398 调用它）
+            captureNativeIcons(host);
             hideQsContentForDetail(ctx);
 
             final FrameLayout root = new FrameLayout(ctx);
@@ -731,22 +999,85 @@ final class MiniHub {
             root.setClickable(true);
             root.setFocusable(true);
             root.setFocusableInTouchMode(true);
-            // 点击空白处关闭（用户要求：只要点空白和返回手势）
-            root.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) {
-                    close();
-                }
-            });
+
+            // ══════════════════════════════════════════════════════════
+            // 退出机制一：点击任何空白处立即关闭（2026-12-08 重构）
+            // ══════════════════════════════════════════════════════════
+            //  ⚠ 不用 setOnClickListener：它只在「没有任何子 View 消费」时触发，
+            //    磁贴之间的间隙常被上层 View 吃掉，导致「点了没反应」。
+            //
+            //  改用 dispatchTouchEvent 在**根节点**判定：
+            //    按下 → 记坐标；抬起 → 若没移动超过阈值，且落点不在任何磁贴上
+            //    → 立即关闭。
+            //
+            //  判定用「磁贴矩形 + 容差」：
+            //    touchDown 落在磁贴外扩 6dp 的矩形之外 → 算空白 → 关闭。
+            //    间隙很小（< 6dp）时不误触。
+            // ══════════════════════════════════════════════════════════
+            // ══════════════════════════════════════════════════════════
+            // 返回手势（2026-12-08 阶段A：单一化）
+            // ══════════════════════════════════════════════════════════
+            //  ⚠ 之前这里注册 OnBackInvokedCallback，同时 CcGroupExpand
+            //    又 hook 了 ViewRootImpl.handleOnBackPressed —— 两套拦截
+            //    互相打架，导致返回手势行为混乱（有时退出了控制中心）。
+            //  现在只保留 CcGroupExpand 的 ViewRootImpl hook（所有返回
+            //  的汇聚点，最可靠），这里不再注册。
+            // ══════════════════════════════════════════════════════════
             root.setOnKeyListener(new View.OnKeyListener() {
                 public boolean onKey(View v, int keyCode, android.view.KeyEvent e) {
                     if (keyCode == android.view.KeyEvent.KEYCODE_BACK
                             && e.getAction() == android.view.KeyEvent.ACTION_UP) {
+                        CcGroupExpand.debugMarkStatic("close-backkey");
                         close();
                         return true;
                     }
                     return false;
                 }
             });
+            final float[] downPt = new float[2];
+            // ══════════════════════════════════════════════════════════
+            // 长按关闭（2026-12-08 阶段A：开/关对称）
+            // ══════════════════════════════════════════════════════════
+            //  br_container 长按 → 打开（CcGroupExpand 里）
+            //  二级菜单内长按 → 关闭（这里）
+            //  ⚠ 和 root 的 onTouchListener 共存：
+            //    长按由 GestureDetector 判定，短按空白仍由 onTouch 关闭。
+            final android.view.GestureDetector closeDetector =
+                    new android.view.GestureDetector(ctx,
+                            new android.view.GestureDetector.SimpleOnGestureListener() {
+                                @Override
+                                public void onLongPress(android.view.MotionEvent e) {
+                                    CcGroupExpand.debugMarkStatic("close-longpress");
+                                    close();
+                                }
+                            });
+            root.setOnTouchListener(new View.OnTouchListener() {
+                public boolean onTouch(View v, android.view.MotionEvent e) {
+                    // 长按检测优先
+                    closeDetector.onTouchEvent(e);
+                    // ↓ 原有的点击空白关闭逻辑
+                    switch (e.getActionMasked()) {
+                        case android.view.MotionEvent.ACTION_DOWN:
+                            downPt[0] = e.getX();
+                            downPt[1] = e.getY();
+                            return false;
+                        case android.view.MotionEvent.ACTION_UP:
+                            float dx = e.getX() - downPt[0];
+                            float dy = e.getY() - downPt[1];
+                            float touchSlop = dp(ctx, 12);
+                            if (dx * dx + dy * dy > touchSlop * touchSlop) return false;
+                            if (isPointOnAnyTile(e.getX(), e.getY(), dp(ctx, 6))) {
+                                return false;
+                            }
+                            CcGroupExpand.debugMarkStatic("close-blank");
+                            close();
+                            return true;
+                        default:
+                            return false;
+                    }
+                }
+            });
+
             root.setLayoutParams(new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
@@ -794,7 +1125,8 @@ final class MiniHub {
 
                 android.animation.ValueAnimator va =
                         android.animation.ValueAnimator.ofFloat(0f, 1f);
-                va.setDuration(320L);
+                // ⚠ 2026-12-08 用户：「呼出动画太拖沓」→ 320ms 压到 180ms
+                va.setDuration(180L);
                 va.setInterpolator(new android.view.animation.DecelerateInterpolator());
                 final int fDp = dp(ctx, 1);
                 va.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
@@ -812,10 +1144,29 @@ final class MiniHub {
                 });
                 va.start();
 
+                // ══════════════════════════════════════════════════════
+                // 入场动画：**从上往下、一行一行**出现
+                // （2026-12-08 用户：原来「一格一个」，改为逐行）
+                // ══════════════════════════════════════════════════════
+                //  行结构（WIDE 序列 4x1,2x2,2x2,2x2,2x2,4x1,4x1）：
+                //    行0: slot 0
+                //    行1: slot 1, 2
+                //    行2: slot 3, 4
+                //    行3: slot 5
+                //    行4: slot 6
+                //  同一行的磁贴**同时**出现，行间延迟 70ms。
+                // ⚠ 2026-12-08 用户：「呼出动画太拖沓」
+                //   原参数：起始 120ms + 每行 70ms + 时长 280ms
+                //          → 最后一行 400+280 = 680ms 才结束，太慢。
+                //   新参数：起始 40ms + 每行 28ms + 时长 150ms
+                //          → 最后一行 152+150 = 302ms 结束，接近原生手感。
+                final int[] ROW_OF = {0, 1, 1, 2, 2, 3, 4};
+                final long ROW_DELAY = 28L;
                 for (int i = 1; i < SLOT_COUNT; i++) {
+                    int row = (i < ROW_OF.length) ? ROW_OF[i] : i;
                     tiles[i].animate().alpha(1f).scaleX(1f).scaleY(1f)
-                            .setStartDelay(140L + i * 40L)
-                            .setDuration(260L)
+                            .setStartDelay(40L + row * ROW_DELAY)
+                            .setDuration(150L)
                             .setInterpolator(new android.view.animation.DecelerateInterpolator())
                             .start();
                 }
@@ -825,6 +1176,32 @@ final class MiniHub {
 
             if (host instanceof ViewGroup && host.getWidth() > 0) {
                 ((ViewGroup) host).addView(root);
+                // 布局完成后记录每个磁贴的屏幕矩形（给「点空白关闭」判定用）
+                root.post(new Runnable() {
+                    public void run() {
+                        clearTileRects();
+                        setHitTestRoot(root);
+                        // 位置 0 要等形变动画结束才到最终矩形，先记一次、
+                        // 动画后再记一次
+                        for (View t : tiles) recordTileRect(t);
+                        CcGroupExpand.debugMarkStatic("tile-rects-" + sTileRects.size());
+                        // 诊断：把每个磁贴矩形写到文件
+                        StringBuilder rectSb = new StringBuilder();
+                        for (android.graphics.Rect rr : sTileRects) {
+                            rectSb.append(rr.left).append(',').append(rr.top)
+                                  .append(',').append(rr.right).append(',').append(rr.bottom).append('\n');
+                        }
+                        rectSb.append("rootLoc=").append(sRootLoc[0]).append(',').append(sRootLoc[1]);
+                        CcGroupExpand.writeFileStatic("/sdcard/tile_rects.txt", rectSb.toString());
+                    }
+                });
+                root.postDelayed(new Runnable() {
+                    public void run() {
+                        clearTileRects();
+                        setHitTestRoot(root);
+                        for (View t : tiles) recordTileRect(t);
+                    }
+                }, 450L);
             } else {
                 CcGroupExpand.debugMarkStatic("openfrom-host-zero");
                 return;
@@ -951,36 +1328,114 @@ final class MiniHub {
         // 垂直起点要避开状态栏（状态栏保留不动，控件下移）
         //   状态栏底 ≈ 316，隐私提示 ≈ 400，磁贴从 440 开始
         // ══════════════════════════════════════════════════════════════
-        final int LEFT = 139;
-        final int W2 = 553, H2 = 553;      // 正方形
-        final int W4 = 1161, H4 = 200;
-        final int COL_GAP = 55;
-        final int ROW_GAP = 40;
+        // ══════════════════════════════════════════════════════════════
+        // 铺满屏幕（2026-12-07 用户反馈「整体没填满屏幕」）
+        // ══════════════════════════════════════════════════════════════
+        //  可用区域：TOP=560 起，到底部导航条上方 ≈3078
+        //           总高 = 2518
+        //
+        //  2x2 受**宽度**限制：两列并排 = W4，所以
+        //     W2 = (W4 - COL_GAP) / 2 = (1161-55)/2 = 553  ← 已是最大
+        //  因此只能靠**加大 4x1 高度**和**行间距**来填满。
+        //
+        //  新分配（总高 ≈ 2400，占可用区 95%）：
+        //     4x1 高 320 × 3 = 960
+        //     2x2 高 553 × 2 = 1106
+        //     行距 84 × 4    = 336
+        //     ──────────────────
+        //     合计            = 2402
+        // ══════════════════════════════════════════════════════════════
+        // ══════════════════════════════════════════════════════════════
+        // 按参考图实测比例重算（2026-12-07 高精度扫描）
+        // ══════════════════════════════════════════════════════════════
+        //  参考图（屏幕宽 533px）实测：
+        //    磁贴区宽 493.8  = 92.6% 屏宽
+        //    单列宽   235.6  = 44.2% 屏宽
+        //    列间距   17.5   =  3.3% 屏宽
+        //    4x1 高   104.4  = 19.6% 屏宽
+        //    2x2 高   240    = 45.0% 屏宽（正方形，= 列宽）
+        //    行间距   18.1   =  3.4% 屏宽
+        //
+        //  换算到 1440 屏宽：
+        //    列宽   = 1440 × 0.442 = 636
+        //    列间距 = 1440 × 0.033 =  48
+        //    磁贴区 = 636×2 + 48   = 1320
+        //    左边距 = (1440-1320)/2 = 60
+        //    4x1 高 = 1440 × 0.196 = 282
+        //    2x2 边 = 636（正方形）
+        //    行间距 = 1440 × 0.034 =  49
+        //
+        //  总高 = 282 + 49 + 636 + 49 + 636 + 49 + 282 + 49 + 282 = 2314
+        //  从 TOP=560 起 → 到 2874（屏幕 3168，底部导航约 90，够）
+        // ══════════════════════════════════════════════════════════════
+        // ⚠ 2026-12-07 用户：「整体大了点，缩小一点点」
+        //   按参考图实测值 × 0.96 微调：
+        //     列宽   636 → 610
+        //     4x1 高 282 → 271
+        //     间距   48/49 → 46/47
+        //     磁贴区 = 610×2+46 = 1266，左边距 = (1440-1266)/2 = 87
+        // ⚠ 2026-12-07 用户：「再小」→ 再 ×0.93
+        //     列宽   610 → 567
+        //     4x1 高 271 → 252
+        //     间距   46/47 → 43/44
+        //     磁贴区 = 567×2+43 = 1177，左边距 = (1440-1177)/2 = 131
+        final int LEFT = 131;
+        final int W2 = 567, H2 = 567;      // 正方形
+        final int W4 = 1177, H4 = 252;
+        final int COL_GAP = 43;
+        final int ROW_GAP = 44;
         final int TOP = 560;
 
+        // ══════════════════════════════════════════════════════════════
+        // ⚠⚠ 2026-12-08 严重 bug 修复：坐标系混用
+        // ══════════════════════════════════════════════════════════════
+        //   LEFT / TOP 是**屏幕绝对坐标**（LEFT=131 是屏幕左边缘算起），
+        //   但之前写成了 `LEFT - hLoc[0]` / `y - hLoc[1]`，
+        //   把 host 的屏幕偏移（br_container 在 [442,803]）**又扣了一遍**：
+        //     位置6 的 y = 2078 - 803 = 1275（相对）
+        //     实际渲染在 root 里 → 屏幕 y = 1275 + 803 = 2078 ✓ 但尺寸被裁
+        //     位置7 的 y = 2374 - 803 = 1571 → 超出可视区，被切掉
+        //   所以屏幕上只看到前 5 个磁贴，后两个不见了。
+        //
+        //   正确做法：**统一用 root（全屏）坐标系**，不做任何 host 偏移。
+        //   root 是 NotificationShadeWindowView，坐标原点就是屏幕左上角。
+        // ══════════════════════════════════════════════════════════════
         int[][] r = new int[SLOT_COUNT][];
+        final int left = LEFT;
         int y = TOP;
 
         // 位置 1：4x1
-        r[0] = new int[]{LEFT - hLoc[0], y - hLoc[1], W4, H4};
+        r[0] = new int[]{left, y, W4, H4};
         y += H4 + ROW_GAP;
 
         // 位置 2/3：2x2 正方形并排
-        r[1] = new int[]{LEFT - hLoc[0], y - hLoc[1], W2, H2};
-        r[2] = new int[]{LEFT + W2 + COL_GAP - hLoc[0], y - hLoc[1], W2, H2};
+        r[1] = new int[]{left, y, W2, H2};
+        r[2] = new int[]{left + W2 + COL_GAP, y, W2, H2};
         y += H2 + ROW_GAP;
 
         // 位置 4/5：2x2 正方形并排
-        r[3] = new int[]{LEFT - hLoc[0], y - hLoc[1], W2, H2};
-        r[4] = new int[]{LEFT + W2 + COL_GAP - hLoc[0], y - hLoc[1], W2, H2};
+        r[3] = new int[]{left, y, W2, H2};
+        r[4] = new int[]{left + W2 + COL_GAP, y, W2, H2};
         y += H2 + ROW_GAP;
 
         // 位置 6：4x1
-        r[5] = new int[]{LEFT - hLoc[0], y - hLoc[1], W4, H4};
+        r[5] = new int[]{left, y, W4, H4};
         y += H4 + ROW_GAP;
 
         // 位置 7：4x1
-        r[6] = new int[]{LEFT - hLoc[0], y - hLoc[1], W4, H4};
+        r[6] = new int[]{left, y, W4, H4};
+
+        // 底部越界保护：如果总高超出屏幕，整体上移
+        int bottom = y + H4;
+        int screenH = (host != null && host.getRootView() != null)
+                ? host.getRootView().getHeight() : 3168;
+        int maxBottom = screenH - dp(ctx, 24);
+        if (bottom > maxBottom) {
+            int shift = bottom - maxBottom;
+            for (int[] rect : r) {
+                if (rect != null) rect[1] -= shift;
+            }
+        }
 
         return r;
     }
@@ -996,20 +1451,6 @@ final class MiniHub {
         }
         sSheet = null;
         sOpen = false;
-
-        // 反注册预测性返回回调（避免泄漏）
-        try {
-            if (sBackCallback != null && sBackDispatcher != null) {
-                Class<?> cbCls = Class.forName("android.window.OnBackInvokedCallback");
-                Class<?> uniCls = Class.forName("android.window.OnBackInvokedDispatcher");
-                java.lang.reflect.Method unreg = uniCls.getMethod(
-                        "unregisterOnBackInvokedCallback", cbCls);
-                unreg.invoke(sBackDispatcher, sBackCallback);
-            }
-        } catch (Throwable ignored) {
-        }
-        sBackCallback = null;
-        sBackDispatcher = null;
 
         // ⚠ 必须恢复一级内容（之前的版本漏了这一步，
         //   导致退出后控制中心一直不可见）
@@ -1171,7 +1612,9 @@ final class MiniHub {
         // 半径按参考图比例算（2026-12-07）：
         //   4x1 高 200 → 胶囊半径 100（高度一半）
         //   2x2 高 378 → iOS 圆角 55（参考图 38/259 的比例）
-        final float radius = wide ? 100f : 110f;   // 2x2 边长 553，圆角 110 ≈ 20%（iOS 26）
+        // 4x1：胶囊 → 半径 = 高度/2 = 135（h=271）
+        // 2x2：正方形 → iOS 26 圆角 122（边长 610，约 20%）
+        final float radius = wide ? 126f : 113f;
 
         // 玻璃质感：竖向渐变（上亮下暗）+ 半透明 + 细描边
         //
@@ -1187,6 +1630,25 @@ final class MiniHub {
         g.setCornerRadius(radius);
         g.setStroke(dp(ctx, 1), 0x33FFFFFF);
         card.setBackground(g);
+
+        // ══════════════════════════════════════════════════════════
+        // vivo 原生液态玻璃：attach + 尺寸确定后挂材质
+        // ══════════════════════════════════════════════════════════
+        //  ⚠ 必须在 attach 到窗口之后（native 要 ViewRootImpl）
+        //  ⚠ 必须等尺寸 > 0（材质要按尺寸建蒙层）
+        //  挂成功后把自绘的渐变背景清掉，让 native 玻璃透出来。
+        card.addOnAttachStateChangeListener(
+                new View.OnAttachStateChangeListener() {
+                    public void onViewAttachedToWindow(View v) {
+                        v.post(new Runnable() {
+                            public void run() {
+                                applyVivoGlass(v, radius);
+                            }
+                        });
+                    }
+                    public void onViewDetachedFromWindow(View v) {
+                    }
+                });
 
         // ⚠ 必须同时裁剪轮廓，否则子 View 会溢出圆角边界。
         //   但 outline 在布局前调用时拿不到尺寸（w/h=0），
@@ -1213,7 +1675,38 @@ final class MiniHub {
             }
         });
 
-        int pad = dp(ctx, wide ? 22 : 20);
+        // ══════════════════════════════════════════════════════════════
+        // ══════════════════════════════════════════════════════════════
+        // 同心圆对齐法则（2026-12-08 第三版）
+        // ══════════════════════════════════════════════════════════════
+        //  用户要求：
+        //    · 4x1 → 沿用**第一版（内切几何）**：pad = 65px
+        //    · 2x2 → 用**比例法则**（第一版太贴角，要远一点）
+        //
+        //  ── 4x1（内切几何）────────────────────────────────────────
+        //      O2 = O1 + (R−r)/√2 · (1,1)
+        //      pad = R + (R−r)×0.7071 − r
+        //          = 126 + 38×0.7071 − 88 = 64.9 → 65px
+        //
+        //  ── 2x2（比例法则）────────────────────────────────────────
+        //      圆心距 = R × K，pad = R×K − r
+        //      K = 1.55 → 113×1.55 − 88 = 87px
+        //
+        //  图标 44dp = 176px，r = 88。
+        // ══════════════════════════════════════════════════════════════
+        final float radiusForPad = wide ? 126f : 113f;
+        final float iconR = dp(ctx, 44) / 2f;
+        final int concentricPad;
+        if (wide) {
+            // 4x1：内切几何（第一版）
+            concentricPad = Math.round(
+                    radiusForPad + (radiusForPad - iconR) * 0.70711f - iconR);
+        } else {
+            // 2x2：比例法则
+            final float K = 1.55f;
+            concentricPad = Math.round(radiusForPad * K - iconR);
+        }
+        int pad = Math.max(dp(ctx, 10), concentricPad);
 
         if (wide) {
             // 4x1：横排
@@ -1233,7 +1726,8 @@ final class MiniHub {
 
             TextView name = new TextView(ctx);
             name.setText(tileName(sOrder[slot]));
-            name.setTextSize(16);
+            // 参考图实测：4x1 主文字字高 34px/1.6=21.9 → 57px @1440 → 14sp
+            name.setTextSize(14);
             name.setTextColor(0xFFFFFFFF);
             texts.addView(name);
 
@@ -1247,13 +1741,19 @@ final class MiniHub {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
         } else {
-            // 2x2：竖排，图标在上，标题在中，状态在下
+            // 2x2：竖排，图标在**左上**，标题/状态在底部
+            // 参考图（2026-12-07）：图标不居中，贴左上角，
+            //   标题和状态两行贴底，中间大片留白。
             LinearLayout col = new LinearLayout(ctx);
             col.setOrientation(LinearLayout.VERTICAL);
+            col.setGravity(Gravity.START);           // ← 水平靠左
             col.setPadding(pad, pad, pad, pad);
 
-            // 顶部图标
-            col.addView(makeIconView(ctx, slot, false));
+            // 顶部图标（靠左）
+            // ⚠ 不要在这里硬写尺寸 —— makeIconView 已经设了 40dp，
+            //   之前写死 52dp 把它覆盖了，导致图标一直偏大。
+            View iv = makeIconView(ctx, slot, false);
+            col.addView(iv);
 
             // 中间留白把标题推到底部
             View spacer = new View(ctx);
@@ -1283,7 +1783,12 @@ final class MiniHub {
         // ── 点按：打开/关闭（原生交互）──────────────────────
         card.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                sEnabled[fslot] = !sEnabled[fslot];
+                final int tid = sOrder[fslot];
+                final boolean target = !sEnabled[fslot];
+                // ══════════════════════════════════════════════════
+                // 真实切换系统状态（2026-12-08 用户：不要摆设）
+                // ══════════════════════════════════════════════════
+                boolean ok = toggleRealState(ctx, tid, target);
                 // 按下反馈
                 v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(80)
                         .withEndAction(new Runnable() {
@@ -1291,9 +1796,16 @@ final class MiniHub {
                                 v.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
                             }
                         }).start();
-                refresh();
-                save(ctx);
-                CcGroupExpand.debugMarkStatic("minihub-toggle-" + fslot);
+                CcGroupExpand.debugMarkStatic("minihub-toggle-t" + tid
+                        + "-" + (target ? 1 : 0) + "-" + (ok ? "ok" : "fail"));
+                // 200ms 后回读真实状态（系统切换有延迟）
+                v.postDelayed(new Runnable() {
+                    public void run() {
+                        syncRealStates(ctx);
+                        refresh();
+                        save(ctx);
+                    }
+                }, 250L);
             }
         });
 
@@ -1305,21 +1817,29 @@ final class MiniHub {
         //
         // 参数对齐 vivo 的 QSVLiquidSpringAnimationHelper：
         //   按下 1.06 / 120ms Decelerate，回弹 Overshoot
+        // ══════════════════════════════════════════════════════════════
+        // 按下反馈（2026-12-08 阶段A：消除点击打架）
+        // ══════════════════════════════════════════════════════════════
+        //  旧实现在 ACTION_UP 时 cancel()+重新 animate()，
+        //  和 OnClickListener 的按压判定打架 → 点击没反应。
+        //  新实现：只在 ACTION_DOWN 放大；ACTION_UP/CANCEL **只做回弹**，
+        //  不 cancel，让 View 的 pressed 状态和 click 正常完成。
         card.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, android.view.MotionEvent e) {
                 int a = e.getActionMasked();
                 if (a == android.view.MotionEvent.ACTION_DOWN) {
                     v.animate().cancel();
-                    v.animate().scaleX(1.06f).scaleY(1.06f)
-                            .setDuration(120L)
+                    v.animate().scaleX(1.05f).scaleY(1.05f)
+                            .setDuration(90L)
                             .setInterpolator(new android.view.animation.DecelerateInterpolator())
                             .start();
+                    // ⚠ 不 return true —— 让 click 能收到后续 UP
                 } else if (a == android.view.MotionEvent.ACTION_UP
                         || a == android.view.MotionEvent.ACTION_CANCEL) {
-                    v.animate().cancel();
+                    // 只回弹，不 cancel（cancel 会破坏 click 判定）
                     v.animate().scaleX(1f).scaleY(1f)
-                            .setDuration(160L)
-                            .setInterpolator(new android.view.animation.OvershootInterpolator(1.2f))
+                            .setDuration(140L)
+                            .setInterpolator(new android.view.animation.OvershootInterpolator(1.1f))
                             .start();
                 }
                 return false;   // 不拦截，click 正常触发
@@ -1339,19 +1859,124 @@ final class MiniHub {
      * 与 CcMiniCluster 一致的绘制思路：几何路径区分，不依赖图片资源。
      */
     private static View makeIconView(Context ctx, int slot, boolean small) {
-        int size = dp(ctx, small ? 40 : 52);
+        // ⚠ 2026-12-08 用户：「感觉现在小了」→ 40dp 放大到 44dp（176px）
+        //   两种磁贴统一尺寸，不区分 2x2 / 4x1。
+        int size = dp(ctx, 44);
         IconView iv = new IconView(ctx);
         iv.tileId = sOrder[slot];
         iv.isOn = sEnabled[slot];
+        // ══════════════════════════════════════════════════════════
+        // 图标：优先用 SF Symbols（Apple 官方矢量，已编译进 APK）
+        //      没有对应 SF 图标的磁贴再回退到自绘
+        // ══════════════════════════════════════════════════════════
+        try {
+            String sf = tileIconRes(sOrder[slot], sEnabled[slot]);
+            if (sf == null) return iv;
+            // ⚠ 关键：SystemUI 的 Context 里没有我们的资源，
+            //   必须用 createPackageContext 建一个属于模块自己的 Context。
+            android.content.Context mctx = null;
+            try {
+                mctx = ctx.createPackageContext("com.vivo.batteryhollow",
+                        android.content.Context.CONTEXT_IGNORE_SECURITY
+                                | android.content.Context.CONTEXT_INCLUDE_CODE);
+            } catch (Throwable ignored) {
+            }
+            if (mctx == null) {
+                CcGroupExpand.debugMarkStatic("res-ctx-null-" + sf);
+                return iv;
+            }
+            int resId = mctx.getResources().getIdentifier(
+                    sf, "drawable", "com.vivo.batteryhollow");
+            if (resId != 0) {
+                android.graphics.drawable.Drawable d =
+                        mctx.getResources().getDrawable(resId, mctx.getTheme());
+                if (d != null) {
+                    // ⚠ 关键：VectorDrawable 可能继承主题 tint（深色主题下被染黑）。
+                    //   显式清掉 tint，保证填充色就是 XML 里写的白色。
+                    try {
+                        if (d instanceof android.graphics.drawable.VectorDrawable) {
+                            android.graphics.drawable.VectorDrawable vd =
+                                    (android.graphics.drawable.VectorDrawable) d;
+                            vd.setTintList(null);
+                            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                                vd.setTintBlendMode(android.graphics.BlendMode.SRC_IN);
+                            }
+                        }
+                        d.mutate();
+                    } catch (Throwable ignored) {
+                    }
+                    iv.nativeIcon = d;
+                    CcGroupExpand.debugMarkStatic("res-ok-" + sf);
+                } else {
+                    CcGroupExpand.debugMarkStatic("res-null-" + sf);
+                }
+            } else {
+                CcGroupExpand.debugMarkStatic("res-notfound-" + sf);
+            }
+        } catch (Throwable t) {
+            CcGroupExpand.debugMarkStatic("res-err");
+        }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(size, size);
         iv.setLayoutParams(lp);
+        // 诊断：记录实际测量到的图标尺寸
+        final int wantSize = size;
+        iv.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            public void onLayoutChange(View v, int l, int t, int r, int b,
+                                       int ol, int ot, int or, int ob) {
+                CcGroupExpand.debugMarkStatic("icon-" + (r - l) + "x" + (b - t)
+                        + "-want" + wantSize);
+            }
+        });
         return iv;
+    }
+
+    /**
+     * 磁贴图标圆底的强调色（参考 vivo 原生配色）。
+     *   移动数据 0 → 绿   #4CAF50
+     *   蓝牙     2 → 蓝   #2196F3
+     *   热点     4 → 绿   #4CAF50
+     *   WLAN     1 → 灰白 #B0BEC5
+     *   其他      → 灰白
+     */
+    /**
+     * 磁贴开启态的圆底颜色。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 2026-12-08 修复（用户：WLAN 开启了却不是蓝底、颜色跟系统不一致）
+     * ══════════════════════════════════════════════════════════════
+     *  旧实现有两个错误：
+     *   1. `case 5` 标成「热点」，但 tileId=5 实际是**定位服务**，
+     *      热点是 4 → 定位被染成绿色。
+     *   2. `default` 返回**灰色** 0xFFB0BEC5
+     *      → WLAN(1) / 互传(14) / 飞行(0) 开启时全显示灰底。
+     *
+     *  新配色对齐一级控制中心连接卡：
+     *    WiFi / 蓝牙 / 热点 / 互传 → 蓝  #0A84FF
+     *    移动数据                   → 绿  #34C759
+     *    定位服务                   → 蓝  #0A84FF
+     *    飞行模式                   → 橙  #FF9F0A
+     * ══════════════════════════════════════════════════════════════
+     */
+    private static int tileAccent(int tileId) {
+        switch (tileId) {
+            case 3:   return 0xFF34C759;   // 移动数据 → 绿
+            case 0:   return 0xFFFF9F0A;   // 飞行模式 → 橙
+            case 1:   // WLAN
+            case 2:   // 蓝牙
+            case 4:   // 个人热点
+            case 5:   // 定位服务
+            case 14:  // vivo 互传
+                return 0xFF0A84FF;         // 蓝
+            default:  return 0xFF0A84FF;
+        }
     }
 
     /** 自绘图标 View。 */
     static final class IconView extends View {
         int tileId;
         boolean isOn;
+        /** 原生图标（抓到就优先画它，否则回退自绘）。 */
+        android.graphics.drawable.Drawable nativeIcon;
         private final android.graphics.Paint p =
                 new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
 
@@ -1367,12 +1992,38 @@ final class MiniHub {
         protected void onDraw(android.graphics.Canvas canvas) {
             float w = getWidth(), h = getHeight();
             if (w <= 0 || h <= 0) return;
+
+            // ══════════════════════════════════════════════════════
+            // 优先画**原生图标**（用户要求：图标采用系统原生的）
+            // ══════════════════════════════════════════════════════
+            if (nativeIcon != null) {
+                // 圆底（开启时彩色）
+                p.setStyle(android.graphics.Paint.Style.FILL);
+                p.setColor(isOn ? tileAccent(tileId) : 0x38FFFFFF);
+                canvas.drawCircle(w / 2f, h / 2f, w / 2f, p);
+
+                // 原生 drawable 居中，缩到 55% 圆内
+                float sz = w * 0.55f;
+                int left = Math.round((w - sz) / 2f);
+                int top = Math.round((h - sz) / 2f);
+                nativeIcon.setBounds(left, top, left + Math.round(sz), top + Math.round(sz));
+                int save = canvas.save();
+                nativeIcon.draw(canvas);
+                canvas.restoreToCount(save);
+                return;
+            }
+
             float cx = w / 2f, cy = h / 2f;
             float r = Math.min(w, h) / 2f * 0.62f;
 
-            // 圆底
+            // 圆底：开启时用彩色（参考图：移动数据绿、蓝牙蓝、WLAN 灰白），
+            //      关闭时用半透明白。
             p.setStyle(android.graphics.Paint.Style.FILL);
-            p.setColor(0x38FFFFFF);
+            if (isOn) {
+                p.setColor(tileAccent(tileId));
+            } else {
+                p.setColor(0x38FFFFFF);
+            }
             canvas.drawCircle(cx, cy, w / 2f, p);
 
             p.setColor(0xFFFFFFFF);
@@ -1909,6 +2560,933 @@ final class MiniHub {
                     }
                 }
             }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // 真实系统状态读取（2026-12-08）
+    // ══════════════════════════════════════════════════════════════
+    //  用户要求：「接入真实系统状态，而不是摆设」。
+    //  每条状态都用系统 API / Settings 读，不用本地布尔值。
+    // ══════════════════════════════════════════════════════════════
+
+    /** 读真实状态；读不到保持原值。 */
+    static boolean readRealState(Context ctx, int tileId) {
+        try {
+            switch (tileId) {
+                case 0: return isAirplaneOn(ctx);
+                case 1: return isWifiOn(ctx);
+                case 2: return isBluetoothOn(ctx);
+                case 3: return isMobileDataOn(ctx);
+                case 4: return isHotspotOn(ctx);
+                case 5: return isLocationOn(ctx);
+                // ⚠⚠ 2026-12-08 紧急禁用：读互传状态会触发 binder/transact，
+                //   导致整机软重启。直接返回 false，彻底不碰互传。
+                case 14: return false;
+                default: return false;
+            }
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean isWifiOn(Context ctx) {
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                    ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            return wm != null && wm.isWifiEnabled();
+        } catch (Throwable t) {
+            return intSetting(ctx, "global", "wifi_on", 0) == 1;
+        }
+    }
+
+    private static boolean isBluetoothOn(Context ctx) {
+        return intSetting(ctx, "global", "bluetooth_on", 0) == 1;
+    }
+
+    private static boolean isMobileDataOn(Context ctx) {
+        return intSetting(ctx, "global", "mobile_data", 0) == 1;
+    }
+
+    private static boolean isAirplaneOn(Context ctx) {
+        return intSetting(ctx, "global", "airplane_mode_on", 0) == 1;
+    }
+
+    private static boolean isLocationOn(Context ctx) {
+        try {
+            android.location.LocationManager lm = (android.location.LocationManager)
+                    ctx.getApplicationContext().getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return false;
+            return lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)
+                    || lm.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER);
+        } catch (Throwable t) {
+            return intSetting(ctx, "secure", "location_mode", 0) != 0;
+        }
+    }
+
+    private static boolean isHotspotOn(Context ctx) {
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                    ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                java.lang.reflect.Method m = wm.getClass().getMethod("isWifiApEnabled");
+                Object r = m.invoke(wm);
+                if (r instanceof Boolean) return (Boolean) r;
+            }
+        } catch (Throwable ignored) {
+        }
+        return intSetting(ctx, "global", "soft_ap_enabled", 0) == 1;
+    }
+
+    /** 直接读 Settings（避开 SystemUI 权限差异，用 ContentResolver）。 */
+    private static int intSetting(Context ctx, String ns, String key, int def) {
+        try {
+            android.content.ContentResolver cr = ctx.getContentResolver();
+            android.net.Uri uri = "secure".equals(ns)
+                    ? android.provider.Settings.Secure.getUriFor(key)
+                    : ("system".equals(ns)
+                        ? android.provider.Settings.System.getUriFor(key)
+                        : android.provider.Settings.Global.getUriFor(key));
+            android.database.Cursor c = cr.query(uri, new String[]{"value"}, null, null, null);
+            if (c != null) {
+                try {
+                    if (c.moveToFirst()) {
+                        String v = c.getString(0);
+                        if (v != null) return Integer.parseInt(v.trim());
+                    }
+                } finally {
+                    c.close();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return def;
+    }
+
+    /**
+     * 把所有磁贴状态同步成系统真实状态。
+     * 打开二级菜单前调用。
+     */
+    static void syncRealStates(Context ctx) {
+        if (sOrder == null || sEnabled == null) return;
+        int changed = 0;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < SLOT_COUNT; i++) {
+            int tid = sOrder[i];
+            if (tid < 0 || tid >= TILE_IDS.length) continue;
+            boolean real = readRealState(ctx, tid);
+            if (sEnabled[i] != real) {
+                sEnabled[i] = real;
+                changed++;
+            }
+            sb.append(tid).append('=').append(real ? 1 : 0).append(' ');
+        }
+        CcGroupExpand.debugMarkStatic("real-sync-chg" + changed + "-" + sb.toString().trim());
+    }
+
+    /**
+     * 真实切换系统开关（2026-12-08）。
+     * 返回 true 表示调用成功（不代表状态已立即生效，系统有延迟）。
+     */
+    static boolean toggleRealState(Context ctx, int tileId, boolean on) {
+        try {
+            switch (tileId) {
+                case 0: return setAirplane(ctx, on);
+                case 1: return setWifi(ctx, on);
+                case 2: return setBluetooth(ctx, on);
+                case 3: return setMobileData(ctx, on);
+                case 4: return setHotspot(ctx, on);
+                case 5: return setLocation(ctx, on);
+                // ⚠⚠ 2026-12-08 紧急禁用：切换互传导致软重启。
+                case 14: return false;
+                default: return false;
+            }
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // vivo 互传（tileId=14）— 真实控制（2026-12-08）
+    // ══════════════════════════════════════════════════════════════
+    //  dexdump 实证（SystemUIPlugin classes.dex）：
+    //    VivoShareControllerImpl.handleBindServices():
+    //      Intent("com.vivo.share.action.VIVO_SHARE_SERVICE")
+    //        .setPackage("com.vivo.share")
+    //      ctx.bindServiceAsUser(i, conn, BIND_AUTO_CREATE, UserHandle.CURRENT)
+    //
+    //    IVivoShareBasicService（com.vivo/share/service/）：
+    //      getVivoShareState() : I   // 200 = 开
+    //      openVivoShare(int)
+    //      closeVivoShare()
+    //      isVivoShareAvailable() : Z
+    // ══════════════════════════════════════════════════════════════
+
+    private static final String VIVO_SHARE_ACTION =
+            "com.vivo.share.action.VIVO_SHARE_SERVICE";
+    private static final String VIVO_SHARE_PKG = "com.vivo.share";
+
+    /** 同步拿到 IVivoShareBasicService（短超时）。 */
+    // ══════════════════════════════════════════════════════════════
+    // 互传服务缓存（2026-12-08 修复卡顿）
+    // ══════════════════════════════════════════════════════════════
+    //  ⚠⚠ 上一版每次 isVivoShareOn 都 bindService + await(2s)，
+    //     打开二级菜单时 syncRealStates 遍历 7 个磁贴 → 阻塞 UI 最多 2 秒，
+    //     用户反馈「呼出二级菜单特别卡」。
+    //  ⚠ 修法：
+    //     1. 服务实例缓存，只 bind 一次
+    //     2. 超时 2s → 250ms
+    //     3. 绑定失败后 5 秒内不再重试（避免每次打开都卡）
+    // ══════════════════════════════════════════════════════════════
+    private static Object sVivoShareSvc;
+    private static android.os.IBinder sVivoShareBinder;
+    private static long sVsLastTry;
+
+    /** 同步获取原始 IBinder（点击时用，缓存优先）。 */
+    private static android.os.IBinder obtainVivoShareBinder(Context ctx) {
+        if (sVivoShareBinder != null) return sVivoShareBinder;
+        obtainVivoShareService(ctx);   // 它内部会设置 sVivoShareBinder
+        return sVivoShareBinder;
+    }
+
+    private static Object obtainVivoShareService(Context ctx) {
+        // 1) 命中缓存，直接返回（零阻塞）
+        if (sVivoShareBinder != null) return sVivoShareBinder;
+        long now = System.currentTimeMillis();
+        // 2) 上次失败后 5 秒内不再重试
+        if (now - sVsLastTry < 5000L) return null;
+        sVsLastTry = now;
+
+        try {
+            final java.util.concurrent.CountDownLatch latch =
+                    new java.util.concurrent.CountDownLatch(1);
+            android.content.ServiceConnection conn =
+                    new android.content.ServiceConnection() {
+                        public void onServiceConnected(android.content.ComponentName n,
+                                                       android.os.IBinder b) {
+                            sVivoShareBinder = b;            // 直接缓存原始 Binder
+                            latch.countDown();
+                        }
+                        public void onServiceDisconnected(android.content.ComponentName n) {
+                            sVivoShareBinder = null;         // 失效，下次重绑
+                            latch.countDown();
+                        }
+                    };
+            android.content.Intent i = new android.content.Intent(VIVO_SHARE_ACTION);
+            i.setPackage(VIVO_SHARE_PKG);
+            boolean bound = ctx.bindService(i, conn, Context.BIND_AUTO_CREATE);
+            if (!bound) {
+                CcGroupExpand.debugMarkStatic("vs-bind-fail");
+                return null;
+            }
+            // ⚠ 250ms 短超时，不再卡 UI
+            boolean got = latch.await(250, java.util.concurrent.TimeUnit.MILLISECONDS);
+            if (!got) {
+                CcGroupExpand.debugMarkStatic("vs-bind-timeout");
+            }
+            return sVivoShareBinder;
+        } catch (Throwable t) {
+            CcGroupExpand.debugMarkStatic("vs-obtain-err-"
+                    + t.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // 用 Binder.transact() 直调（2026-12-08）
+    // ══════════════════════════════════════════════════════════════
+    //  dexdump 实测事务码：
+    //    1 isVivoShareAvailable / 2 getVivoShareState /
+    //    3 openVivoShare(int) / 4 closeVivoShare
+    //  ⚠ 不用反射 AIDL 接口：插件 CL 和 VivoShare.apk 的 CL
+    //    不是同一个类，Binder 会抛
+    //    `SecurityException: Binder invocation to an incorrect interface`。
+    //    transact() 绕开类型检查，直接走 Binder 协议。
+    // ══════════════════════════════════════════════════════════════
+    private static final int TX_VS_GET_STATE = 2;
+    private static final int TX_VS_OPEN = 3;
+    private static final int TX_VS_CLOSE = 4;
+
+    /** 从 AIDL proxy 拿到 mRemote（Binder）。 */
+    private static Object callVs(Object svc, String method, Object... args) {
+        android.os.IBinder b = null;
+        if (svc instanceof android.os.IBinder) {
+            b = (android.os.IBinder) svc;
+        } else {
+            try {
+                java.lang.reflect.Field f = svc.getClass().getField("mRemote");
+                f.setAccessible(true);
+                b = (android.os.IBinder) f.get(svc);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (b == null) {
+            CcGroupExpand.debugMarkStatic("vs-nobinder");
+            return null;
+        }
+        int code;
+        if ("getVivoShareState".equals(method)) code = TX_VS_GET_STATE;
+        else if ("openVivoShare".equals(method)) code = TX_VS_OPEN;
+        else if ("closeVivoShare".equals(method)) code = TX_VS_CLOSE;
+        else return null;
+        try {
+            android.os.Parcel data = android.os.Parcel.obtain();
+            android.os.Parcel reply = android.os.Parcel.obtain();
+            try {
+                data.writeInterfaceToken("com.vivo.share.service.IVivoShareBasicService");
+                if (code == TX_VS_OPEN) {
+                    data.writeInt(args.length > 0 ? ((Integer) args[0]) : 0);
+                }
+                b.transact(code, data, reply, 0);
+                reply.enforceInterface("com.vivo.share.service.IVivoShareBasicService");
+                if (code == TX_VS_GET_STATE) {
+                    return reply.readInt();
+                }
+                return Boolean.TRUE;
+            } finally {
+                data.recycle();
+                reply.recycle();
+            }
+        } catch (Throwable t) {
+            CcGroupExpand.debugMarkStatic("vs-tx-" + method + "-err-"
+                    + t.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    static boolean isVivoShareOn(Context ctx) {
+        // ⚠ 互传 hook 已禁用（会导致软重启），不再读取
+        // 兜底：binder（BINDER 权限通常也失败，仅诊断用）
+        try {
+            if (sVivoShareBinder == null) {
+                prewarmVivoShare(ctx);
+                return false;
+            }
+            Object r = callVs(sVivoShareBinder, "getVivoShareState");
+            return r instanceof Integer && (Integer) r == 200;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 后台预热互传服务（不阻塞 UI）。 */
+    private static void prewarmVivoShare(Context ctx) {
+        long now = System.currentTimeMillis();
+        if (now - sVsLastTry < 5000L) return;
+        sVsLastTry = now;
+        // ⚠ getApplicationContext() 在部分 Context（如 overlays）返回 null
+        final Context c = (ctx.getApplicationContext() != null)
+                ? ctx.getApplicationContext() : ctx;
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    // ⚠ 直接缓存原始 IBinder！
+                    //   之前用插件 CL 的 asInterface 包一层，
+                    //   得到的是错误接口类型的 proxy → SecurityException。
+                    final java.util.concurrent.CountDownLatch latch =
+                            new java.util.concurrent.CountDownLatch(1);
+                    android.content.ServiceConnection conn =
+                            new android.content.ServiceConnection() {
+                                public void onServiceConnected(android.content.ComponentName n,
+                                                               android.os.IBinder b) {
+                                    sVivoShareBinder = b;   // 原始 Binder
+                                    latch.countDown();
+                                }
+                                public void onServiceDisconnected(android.content.ComponentName n) {
+                                    sVivoShareBinder = null;
+                                    latch.countDown();
+                                }
+                            };
+                    android.content.Intent i = new android.content.Intent(VIVO_SHARE_ACTION);
+                    i.setPackage(VIVO_SHARE_PKG);
+                    boolean bound = c.bindService(i, conn, Context.BIND_AUTO_CREATE);
+                    CcGroupExpand.debugMarkStatic("vs-prewarm-bind-" + bound);
+                    if (bound) latch.await(3, java.util.concurrent.TimeUnit.SECONDS);
+                    CcGroupExpand.debugMarkStatic("vs-prewarm-"
+                            + (sVivoShareSvc != null ? "ok" : "fail"));
+                } catch (Throwable t) {
+                    CcGroupExpand.debugMarkStatic("vs-prewarm-err-"
+                            + t.getClass().getSimpleName());
+                }
+            }
+        }, "bh-vs-prewarm").start();
+    }
+
+    static boolean setVivoShare(Context ctx, boolean on) {
+        // ⚠⚠ 2026-12-08 紧急：hook 系统 controller 会导致软重启，已禁用。
+        //   互传恢复成「切换无效」的安全状态（不崩溃）。
+        CcGroupExpand.debugMarkStatic("vs-toggle-disabled");
+        return false;
+    }
+
+    /**
+     * 开关 WiFi。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 2026-12-08 修复（用户：「点击了也没有反应」）
+     * ══════════════════════════════════════════════════════════════
+     *  原来只调 WifiManager.setWifiEnabled()，标记实证
+     *  `toggle-t1-0-fail` —— Android 10+ 起该 API 对非系统签名 caller
+     *  一律返回 false（即使 SystemUI 是 system uid 也不行，
+     *  因为需要 CHANGE_WIFI_STATE + 平台签名）。
+     *
+     *  改为**三级回退**：
+     *   1. shell 命令 `svc wifi enable|disable`
+     *      （SystemUI 有 root，可直接 Runtime.exec）
+     *   2. 反射 WifiManager.setWifiEnabled
+     *   3. 直接写 settings（最后兜底，不保证生效）
+     * ══════════════════════════════════════════════════════════════
+     */
+    private static boolean setWifi(Context ctx, boolean on) {
+        // 1) shell（root 下最可靠）
+        if (runAsRoot((on ? "svc wifi enable" : "svc wifi disable"))) {
+            CcGroupExpand.debugMarkStatic("wifi-shell-ok-" + (on ? 1 : 0));
+            return true;
+        }
+        // 2) 反射
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                    ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                java.lang.reflect.Method m = wm.getClass()
+                        .getMethod("setWifiEnabled", boolean.class);
+                m.setAccessible(true);
+                Object r = m.invoke(wm, on);
+                if (r instanceof Boolean && (Boolean) r) {
+                    CcGroupExpand.debugMarkStatic("wifi-reflect-ok");
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        // 3) settings 兜底
+        try {
+            android.provider.Settings.Global.putInt(ctx.getContentResolver(), "wifi_on", on ? 1 : 0);
+            CcGroupExpand.debugMarkStatic("wifi-settings-fallback");
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 以 root 执行 shell 命令（SystemUI 跑在 system uid，ksu 给了 root）。
+     * 返回 true 表示命令执行且退出码为 0。
+     */
+    static boolean runAsRoot(String cmd) {
+        try {
+            java.lang.Process p = Runtime.getRuntime().exec(
+                    new String[]{"sh", "-c", "su -c " + quote(cmd)});
+            int code = p.waitFor();
+            return code == 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String quote(String s) {
+        return "'" + s.replace("'", "'\\''") + "'";
+    }
+
+    private static boolean setBluetooth(Context ctx, boolean on) {
+        // BluetoothAdapter.enable() 在 Android 13+ 对非系统 app 返回 false
+        // → 走 root shell 最可靠
+        if (runAsRoot(on ? "svc bluetooth enable" : "svc bluetooth disable")) {
+            CcGroupExpand.debugMarkStatic("bt-shell-ok-" + (on ? 1 : 0));
+            return true;
+        }
+        try {
+            android.bluetooth.BluetoothAdapter ba =
+                    android.bluetooth.BluetoothAdapter.getDefaultAdapter();
+            if (ba == null) return false;
+            boolean ok = on ? ba.enable() : ba.disable();
+            CcGroupExpand.debugMarkStatic("bt-reflect-" + (ok ? "ok" : "fail"));
+            return ok;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean setAirplane(Context ctx, boolean on) {
+        if (runAsRoot("cmd connectivity airplane-mode " + (on ? "enable" : "disable"))) {
+            CcGroupExpand.debugMarkStatic("air-shell-ok-" + (on ? 1 : 0));
+            return true;
+        }
+        try {
+            android.provider.Settings.Global.putInt(ctx.getContentResolver(),
+                    android.provider.Settings.Global.AIRPLANE_MODE_ON, on ? 1 : 0);
+            android.content.Intent i = new android.content.Intent(
+                    android.content.Intent.ACTION_AIRPLANE_MODE_CHANGED);
+            i.putExtra("state", on);
+            ctx.sendBroadcast(i);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean setMobileData(Context ctx, boolean on) {
+        if (runAsRoot(on ? "svc data enable" : "svc data disable")) {
+            CcGroupExpand.debugMarkStatic("data-shell-ok-" + (on ? 1 : 0));
+            return true;
+        }
+        try {
+            android.telephony.TelephonyManager tm = (android.telephony.TelephonyManager)
+                    ctx.getApplicationContext().getSystemService(Context.TELEPHONY_SERVICE);
+            if (tm != null) {
+                java.lang.reflect.Method m = tm.getClass()
+                        .getMethod("setDataEnabled", boolean.class);
+                m.invoke(tm, on);
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            android.provider.Settings.Global.putInt(ctx.getContentResolver(),
+                    "mobile_data", on ? 1 : 0);
+            return true;
+        } catch (Throwable t2) {
+            return false;
+        }
+    }
+
+    /**
+     * 开关个人热点。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 2026-12-08 修复（用户：「个人热点也同理」，要真的能切）
+     * ══════════════════════════════════════════════════════════════
+     *  原实现 `cmd wifi start-softap` **没带参数**，实测该命令要求：
+     *    start-softap <ssid> (open|wpa2|wpa3|...) <passphrase>
+     *  所以必然失败 → 标记 `toggle-t4-1-fail`。
+     *
+     *  修法（三级回退）：
+     *   1. 读系统已保存的软 AP 配置（SSID/密码），用完整命令启动；
+     *      关闭用 `cmd wifi stop-softap`。
+     *   2. 反射 WifiManager.setWifiApEnabled(config, boolean)
+     *   3. 直接调 WifiManager 的 hidden API
+     * ══════════════════════════════════════════════════════════════
+     */
+    private static boolean setHotspot(Context ctx, boolean on) {
+        if (!on) {
+            // 关闭：命令不需要参数
+            if (runAsRoot("cmd wifi stop-softap")) {
+                CcGroupExpand.debugMarkStatic("ap-stop-ok");
+                return true;
+            }
+        } else {
+            // 开启：先读系统保存的热点配置
+            String ssid = readSetting(ctx, "global", "soft_ap_ssid", null);
+            String pass = readSetting(ctx, "global", "soft_ap_password", null);
+            if (ssid == null || ssid.isEmpty()) ssid = "AndroidAP";
+            if (pass == null || pass.length() < 8) pass = "12345678";
+            // 用 wpa2 + 完整参数启动
+            String cmd = "cmd wifi start-softap " + shellQuote(ssid)
+                    + " wpa2 " + shellQuote(pass);
+            if (runAsRoot(cmd)) {
+                CcGroupExpand.debugMarkStatic("ap-start-ok");
+                return true;
+            }
+            CcGroupExpand.debugMarkStatic("ap-start-fail");
+        }
+        // 回退：反射 setWifiApEnabled
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                    ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return false;
+            java.lang.reflect.Method m = wm.getClass().getMethod(
+                    "setWifiApEnabled", android.net.wifi.WifiConfiguration.class, boolean.class);
+            Object r = m.invoke(wm, null, on);
+            boolean ok = (r instanceof Boolean) && (Boolean) r;
+            CcGroupExpand.debugMarkStatic("ap-reflect-" + (ok ? "ok" : "fail"));
+            return ok;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 读 Settings 字符串（支持 global/secure/system）。 */
+    private static String readSetting(Context ctx, String ns, String key, String def) {
+        try {
+            android.content.ContentResolver cr = ctx.getContentResolver();
+            android.net.Uri uri = "secure".equals(ns)
+                    ? android.provider.Settings.Secure.getUriFor(key)
+                    : ("system".equals(ns)
+                        ? android.provider.Settings.System.getUriFor(key)
+                        : android.provider.Settings.Global.getUriFor(key));
+            android.database.Cursor c = cr.query(uri, new String[]{"value"}, null, null, null);
+            if (c != null) {
+                try {
+                    if (c.moveToFirst()) return c.getString(0);
+                } finally {
+                    c.close();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return def;
+    }
+
+    private static String shellQuote(String s) {
+        return "'" + s.replace("'", "'\\''") + "'";
+    }
+
+    private static boolean setLocation(Context ctx, boolean on) {
+        if (runAsRoot("cmd location set-location-enabled " + (on ? "true" : "false"))) {
+            CcGroupExpand.debugMarkStatic("loc-shell-ok-" + (on ? 1 : 0));
+            return true;
+        }
+        try {
+            android.provider.Settings.Secure.putInt(ctx.getContentResolver(),
+                    android.provider.Settings.Secure.LOCATION_MODE,
+                    on ? 3 : 0);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // 磁贴命中判定（给「点空白关闭」用）
+    // ══════════════════════════════════════════════════════════════
+    /** 记录每个磁贴在屏幕上的矩形：{left, top, right, bottom}。 */
+    private static final java.util.List<android.graphics.Rect> sTileRects =
+            new java.util.ArrayList<>();
+
+    /** root 的位置（用于把屏幕坐标转成 root 相对坐标）。 */
+    private static int[] sRootLoc = new int[2];
+
+    static void setHitTestRoot(View root) {
+        try {
+            root.getLocationOnScreen(sRootLoc);
+        } catch (Throwable ignored) {
+            sRootLoc[0] = 0;
+            sRootLoc[1] = 0;
+        }
+    }
+
+    static void recordTileRect(View tile) {
+        try {
+            if (tile == null) return;
+            int[] loc = new int[2];
+            tile.getLocationOnScreen(loc);
+            // ══════════════════════════════════════════════════════════
+            // 2026-12-08 阶段A：坐标系统一
+            // ══════════════════════════════════════════════════════════
+            //  旧实现存屏幕坐标，但 onTouch 的 e.getX()/getY() 是相对
+            //  root 的坐标 —— 混用导致判定错位（碰巧 root 在 0,0 才对）。
+            //  现在统一转成**相对 root 坐标**。
+            int l = loc[0] - sRootLoc[0];
+            int t = loc[1] - sRootLoc[1];
+            sTileRects.add(new android.graphics.Rect(
+                    l, t, l + tile.getWidth(), t + tile.getHeight()));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void clearTileRects() {
+        sTileRects.clear();
+    }
+
+    /**
+     * 点 (sx, sy)（屏幕坐标）是否落在任何磁贴上（各方向外扩 tolerance）。
+     * 外扩的目的是让磁贴间隙 / 边缘的点击仍算「在磁贴上」，避免误关。
+     */
+    static boolean isPointOnAnyTile(float sx, float sy, int tolerance) {
+        if (sTileRects.isEmpty()) return false;
+        for (android.graphics.Rect r : sTileRects) {
+            if (sx >= r.left - tolerance && sx <= r.right + tolerance
+                    && sy >= r.top - tolerance && sy <= r.bottom + tolerance) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 让概览区（CcMiniCluster）立即重绘，避免出现「过一会儿才对」。 */
+    static void invalidateMiniCluster() {
+        try {
+            CcGroupExpand.refreshMiniCluster();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // vivo 原生液态玻璃（2026-12-08 重新实现）
+    // ══════════════════════════════════════════════════════════════
+    // 前一次失败的原因（2026-12-07）：
+    //   创建 VivoEffectLinearLayout + init() + applyGlass() 都成功，
+    //   但视觉上**完全透明**。
+    //
+    // 本次逆向结论：
+    //   vivo 的玻璃**不需要专属 View 类**，而是给任意 View 挂材质：
+    //     com.vivo.blur.VivoMaterialBlurDelegator.setMaterialCustomized(View, params)
+    //     com.vivo.blur.VivoMaterialBlurDelegator.setMaterialCornerRadius(View, float)
+    //
+    //   材质参数类：
+    //     com.vivo.systemuiplugin.systemui.qs.ui.VivoThreeLayerMaterialParams
+    //     字段：blurRadius / maskOpacity1..6 / maskColor1..6 /
+    //           finalOpacity / saturation / materialType
+    //
+    //   参数由 getter 产出（插件里已有实例，直接复用最稳）：
+    //     VivoThreeLayerMaterialParamsKt.getQsInActiveMaterialParam()
+    //     VivoThreeLayerMaterialParamsKt.getQsInActiveMaterialParamDark()
+    //     VivoThreeLayerMaterialParamsKt.getQsActiveMaterialParam()
+    //
+    //   ⚠ 时机：必须等 View **attach 到窗口之后**再挂材质，
+    //      否则 native 层拿不到 ViewRootImpl，材质静默丢弃。
+    //      这是上次「调用成功但看不见」的真正原因。
+    // ══════════════════════════════════════════════════════════════
+
+    private static final String CLS_DELEGATOR = "com.vivo.blur.VivoMaterialBlurDelegator";
+    private static final String CLS_MATERIAL_KT =
+            "com.vivo.systemuiplugin.systemui.qs.ui.VivoThreeLayerMaterialParamsKt";
+
+    /** 给磁贴挂 vivo 原生液态玻璃。在 attach + 尺寸确定后调用。 */
+    /**
+     * 独立的玻璃 API 探测（调试用，不依赖打开菜单）。
+     * 把结论写到 /sdcard/glass_probe.txt，能一次性看清：
+     *   · 类是否可加载
+     *   · 支持位（SUPPORT_NATIVE_BLUR 等）取值
+     *   · 关键方法签名是否如预期
+     *   · 参数对象能否取到、字段能否读写
+     */
+    static void probeGlassApi() {
+        StringBuilder sb = new StringBuilder();
+        try {
+            ClassLoader cl = CcGroupExpand.pluginClassLoaderForHub();
+            sb.append("pluginClassLoader=").append(cl).append('\n');
+            if (cl == null) {
+                CcGroupExpand.writeFileStatic("/sdcard/glass_probe.txt", sb.toString());
+                return;
+            }
+            Class<?> deleg = Class.forName(CLS_DELEGATOR, false, cl);
+            sb.append("delegator=").append(deleg.getName()).append('\n');
+            for (String f : new String[]{"SUPPORT_NATIVE_BLUR", "SUPPORT_REAL_TIME_BLUR",
+                    "SUPPORT_SPACE_SYSTEM", "MATERIAL_CUSOTM_BLUR_GROUP_ID_ACTIVE",
+                    "MATERIAL_CUSOTM_BLUR_GROUP_ID_INACTIVE"}) {
+                try {
+                    sb.append("  ").append(f).append('=')
+                      .append(deleg.getDeclaredField(f).get(null)).append('\n');
+                } catch (Throwable t) {
+                    sb.append("  ").append(f).append("=ERR ").append(t.getClass().getSimpleName()).append('\n');
+                }
+            }
+            sb.append("-- methods --\n");
+            for (java.lang.reflect.Method m : deleg.getDeclaredMethods()) {
+                String n = m.getName();
+                if (n.contains("setMaterialCustomized") || n.contains("setMaterialCorner")
+                        || n.contains("setMaterialGroupID") || n.contains("clearMaterial")
+                        || n.equals("setMaterial")) {
+                    sb.append("  ").append(n).append('(');
+                    Class<?>[] ps = m.getParameterTypes();
+                    for (int i = 0; i < ps.length; i++) {
+                        if (i > 0) sb.append(',');
+                        sb.append(ps[i].getSimpleName());
+                    }
+                    sb.append(")\n");
+                }
+            }
+            Class<?> kt = Class.forName(CLS_MATERIAL_KT, false, cl);
+            sb.append("-- params getters --\n");
+            for (String g : new String[]{"getQsInActiveMaterialParam",
+                    "getQsInActiveMaterialParamDark", "getQsActiveMaterialParam"}) {
+                try {
+                    java.lang.reflect.Method gm = kt.getDeclaredMethod(g);
+                    gm.setAccessible(true);
+                    Object r = gm.invoke(null);
+                    sb.append("  ").append(g).append(" -> ")
+                      .append(r == null ? "null" : r.getClass().getSimpleName()).append('\n');
+                    if (r != null) {
+                        for (String f : new String[]{"blurRadius", "finalOpacity",
+                                "saturation", "maskOpacity1", "maskColor1", "materialType"}) {
+                            try {
+                                java.lang.reflect.Field ff = r.getClass().getDeclaredField(f);
+                                ff.setAccessible(true);
+                                sb.append("     ").append(f).append('=').append(ff.get(r)).append('\n');
+                            } catch (Throwable t2) {
+                                sb.append("     ").append(f).append("=?").append('\n');
+                            }
+                        }
+                        break;
+                    }
+                } catch (Throwable t) {
+                    sb.append("  ").append(g).append("=ERR ").append(t).append('\n');
+                }
+            }
+        } catch (Throwable t) {
+            sb.append("FATAL ").append(t).append('\n');
+        }
+        CcGroupExpand.writeFileStatic("/sdcard/glass_probe.txt", sb.toString());
+        CcGroupExpand.debugMarkStatic("glass-probe-done");
+    }
+
+    static void applyVivoGlass(View v, float cornerPx) {
+        if (v == null || v.getWidth() <= 0) return;
+        try {
+            ClassLoader cl = CcGroupExpand.pluginClassLoaderForHub();
+            if (cl == null) {
+                CcGroupExpand.debugMarkStatic("glass2-no-cl");
+                return;
+            }
+            Class<?> deleg = Class.forName(CLS_DELEGATOR, false, cl);
+            Class<?> kt = Class.forName(CLS_MATERIAL_KT, false, cl);
+
+            // 记录本机玻璃能力（dexdump 实证的字段，诊断用）
+            try {
+                Object nb = deleg.getDeclaredField("SUPPORT_NATIVE_BLUR").get(null);
+                Object rtb = deleg.getDeclaredField("SUPPORT_REAL_TIME_BLUR").get(null);
+                Object ss = deleg.getDeclaredField("SUPPORT_SPACE_SYSTEM").get(null);
+                CcGroupExpand.debugMarkStatic("glass2-cap-native" + nb
+                        + "-rt" + rtb + "-space" + ss);
+            } catch (Throwable ignored) {
+            }
+
+            // 取一份材质参数（用「未激活」那套做底，自己再覆盖）
+            Object params = null;
+            for (String gname : new String[]{
+                    "getQsInActiveMaterialParam",
+                    "getQsInActiveMaterialParamDark"}) {
+                try {
+                    java.lang.reflect.Method gm = kt.getDeclaredMethod(gname);
+                    gm.setAccessible(true);
+                    Object r = gm.invoke(null);
+                    if (r != null) { params = r; break; }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (params == null) {
+                CcGroupExpand.debugMarkStatic("glass2-no-params");
+                return;
+            }
+            // 复制一份，避免改动全局共享实例影响原生磁贴
+            Object mine = null;
+            try {
+                java.lang.reflect.Method copy = params.getClass()
+                        .getDeclaredMethod("copy", params.getClass());
+                copy.setAccessible(true);
+                mine = copy.invoke(params, params);
+            } catch (Throwable ignored) {
+            }
+            if (mine == null) {
+                try {
+                    java.lang.reflect.Constructor<?> ctor =
+                            params.getClass().getDeclaredConstructor(params.getClass());
+                    ctor.setAccessible(true);
+                    mine = ctor.newInstance(params);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (mine == null) mine = params;   // 兜底：直接用共享实例
+
+            // ── 调参：偏 iOS 26 的「奶玻璃」──
+            //   ⚠⚠ 2026-12-08 用 probeGlassApi 实测到原生默认值，
+            //   之前拍的参数**全错**（blurRadius 是 0~1 归一化，
+            //   saturation 是 0~100，不是 1.x）：
+            //     blurRadius=0.25  finalOpacity=1.0  saturation=45.0
+            //     maskOpacity1=0.22  maskColor1=0xFFEBEBEB
+            //   原生磁贴玻璃的观感就是这套值，我们在此基础上微调。
+            Class<?> pc = mine.getClass();
+            // 模糊：原生 0.25 → 0.38（更「奶」，iOS 26 更糊一点）
+            setFieldF(pc, mine, "blurRadius", 0.38f);
+            // 最终不透明度：原生 1.0（完全不透明）→ 0.80（透出背景）
+            setFieldF(pc, mine, "finalOpacity", 0.80f);
+            // 饱和度：原生 45 → 52（iOS 玻璃偏冷偏饱和）
+            setFieldF(pc, mine, "saturation", 52f);
+            // 蒙层：原生 0.22 → 0.28（更亮一点的奶白）
+            setFieldF(pc, mine, "maskOpacity1", 0.28f);
+            setFieldF(pc, mine, "maskOpacity2", 0.18f);
+            setFieldF(pc, mine, "maskOpacity3", 0.10f);
+            setFieldF(pc, mine, "maskOpacity4", 0.0f);
+            setFieldF(pc, mine, "maskOpacity5", 0.0f);
+            setFieldF(pc, mine, "maskOpacity6", 0.0f);
+            // 三色蒙层：冷白（保留原生的 EBEBEB 基色，略微提亮）
+            setFieldI(pc, mine, "maskColor1", 0xFFEFEFEF);
+            setFieldI(pc, mine, "maskColor2", 0xFFE8E8E8);
+            setFieldI(pc, mine, "maskColor3", 0xFFE0E0E0);
+
+            // ── 挂材质 ──
+            boolean ok = false;
+            for (java.lang.reflect.Method m : deleg.getDeclaredMethods()) {
+                if (!m.getName().equals("setMaterialCustomized")) continue;
+                Class<?>[] ps = m.getParameterTypes();
+                if (ps.length != 2 || !View.class.isAssignableFrom(ps[0])) continue;
+                if (!ps[1].isAssignableFrom(pc)) continue;
+                m.setAccessible(true);
+                m.invoke(null, v, mine);
+                ok = true;
+                break;
+            }
+            if (!ok) {
+                CcGroupExpand.debugMarkStatic("glass2-no-method");
+                return;
+            }
+            // ── 圆角（2026-12-08 修正签名）──
+            //   ⚠ 实际签名是 8 个 float（四个角的 x/y 半径），
+            //     不是之前假设的 (View, float)。
+            //     dexdump 实证：(Landroid/view/View;FFFFFFFF)V
+            try {
+                for (java.lang.reflect.Method m : deleg.getDeclaredMethods()) {
+                    if (!m.getName().equals("setMaterialCornerRadius")) continue;
+                    Class<?>[] ps = m.getParameterTypes();
+                    if (ps.length != 9) continue;          // View + 8 float
+                    if (!View.class.isAssignableFrom(ps[0])) continue;
+                    m.setAccessible(true);
+                    m.invoke(null, v, cornerPx, cornerPx, cornerPx, cornerPx,
+                            cornerPx, cornerPx, cornerPx, cornerPx);
+                    CcGroupExpand.debugMarkStatic("glass2-radius-" + (int) cornerPx);
+                    break;
+                }
+            } catch (Throwable t) {
+                CcGroupExpand.debugMarkStatic("glass2-radius-fail");
+            }
+
+            // ── 绑定模糊组 ID（dexdump 实证的字段）──
+            //   MATERIAL_CUSOTM_BLUR_GROUP_ID_ACTIVE / _INACTIVE
+            //   不绑组时材质可能不参与合成（静默不可见）。
+            try {
+                // 实测：ACTIVE=1, INACTIVE=2
+                int gid = deleg.getDeclaredField(
+                        "MATERIAL_CUSOTM_BLUR_GROUP_ID_ACTIVE").getInt(null);
+                if (gid == 0) {
+                    gid = 2;
+                }
+                if (gid != 0) {
+                    for (java.lang.reflect.Method m : deleg.getDeclaredMethods()) {
+                        if (!m.getName().equals("setMaterialGroupID")) continue;
+                        Class<?>[] ps = m.getParameterTypes();
+                        if (ps.length == 2 && ps[0] == View.class && ps[1] == int.class) {
+                            m.setAccessible(true);
+                            m.invoke(null, v, gid);
+                            CcGroupExpand.debugMarkStatic("glass2-gid-" + gid);
+                            break;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            CcGroupExpand.debugMarkStatic("glass2-ok-" + (int) cornerPx);
+        } catch (Throwable t) {
+            CcGroupExpand.debugMarkStatic("glass2-err-"
+                    + t.getClass().getSimpleName());
+        }
+    }
+
+    private static void setFieldF(Class<?> c, Object o, String n, float v) {
+        try {
+            java.lang.reflect.Field f = c.getDeclaredField(n);
+            f.setAccessible(true);
+            f.setFloat(o, v);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void setFieldI(Class<?> c, Object o, String n, int v) {
+        try {
+            java.lang.reflect.Field f = c.getDeclaredField(n);
+            f.setAccessible(true);
+            f.setInt(o, v);
         } catch (Throwable ignored) {
         }
     }

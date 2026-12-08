@@ -135,16 +135,37 @@ final class QsTopBarStyler {
                 root = (View) root.getParent();
             }
             final View rootRef = root;
-            // 布局可能还没稳定，推迟到下一帧；失败再重试一次
-            root.post(new Runnable() {
+            // ══════════════════════════════════════════════════════════
+            // ⚠⚠ 延迟 400ms 再动顶部栏（2026-12-07 alpha-trace 实证）
+            // ══════════════════════════════════════════════════════════
+            //  用户反馈：「顶部按钮出现两次，第一次在下面组件出现之前」。
+            //
+            //  alpha-trace 拿到了完整 alpha 序列：
+            //    第 1 轮 0 → 0.2166 → … → 1.0   （38 步弹簧，vivo 的
+            //             QSCenterWindowView.instantCollapsed）
+            //    reset  → 0
+            //    第 2 轮 0 → 1.0 → 0.7247 → … → 0  （instantExpand）
+            //
+            //  也就是说 vivo 在 QS 中心初始化时**本来就会跑两轮**：
+            //  collapsed 一次、expand 一次。
+            //
+            //  但旧代码 `root.post(...)` 在**第一帧**就改 header/actions
+            //  的 LayoutParams → requestLayout → vivo 认为布局需求变了
+            //  → 再跑一遍 instantExpand → 多出第三轮弹簧。
+            //
+            //  解法：等 vivo 两轮动画彻底跑完（约 350ms）再动布局。
+            //  那时改 LayoutParams 不会再触发重播。
+            // ══════════════════════════════════════════════════════════
+            root.postDelayed(new Runnable() {
                 public void run() {
+                    CcGroupExpand.debugMarkStatic("tryapply-fire");
                     if (!tryApply(rootRef, 0)) {
                         rootRef.postDelayed(new Runnable() {
                             public void run() { tryApply(rootRef, 1); }
                         }, 300L);
                     }
                 }
-            });
+            }, 400L);
         } catch (Throwable t) {
             CcGroupExpand.debugMarkStatic("topbar-apply-fail");
         }
@@ -378,13 +399,44 @@ final class QsTopBarStyler {
                 centerOverflow(root);
             }
 
+            // ══════════════════════════════════════════════════════════
+            // ⚠⚠ 布局改完后，压制 vivo 的 alpha 重播（2026-12-07 实证）
+            // ══════════════════════════════════════════════════════════
+            //  实测：只要改了 header/actions/inner 的 LayoutParams，
+            //  vivo 的 AnimatableProperty 就会重算 header alpha，
+            //  产生「1.0000 / 0.72 / 1.0000 / 0.65 …」的成对冲突，
+            //  视觉上就是按钮闪烁 / 再次出现。
+            //
+            //  把延迟从 400ms 改到 3000ms，冲突起点同步后移 → 确认是我们造成的。
+            //
+            //  对策：改完布局后，持续 500ms 把按钮 alpha 钉在 1
+            //  （此时面板已完全展开，按钮本就该是 1），冲突过去后自动停止。
+            // ══════════════════════════════════════════════════════════
+            // ⚠ 2026-12-07：pinButtonAlpha 实测压不住 vivo 的 AnimatableProperty，
+            //   反而让冲突更明显（46 条中间态）。已停用，接受 vivo 的原生重播。
+
             // ── 7) 亮度/音量滑条：底边对齐「睡眠」2x1 组件的底边
+            // ══════════════════════════════════════════════════════════
+            // ⚠⚠ 布局改完后，压制 vivo 的 alpha 重播（2026-12-07 实证）
+            // ══════════════════════════════════════════════════════════
+            //  实测：只要改了 header/actions/inner 的 LayoutParams，
+            //  vivo 的 AnimatableProperty 就会重算 header alpha，
+            //  产生「1.0000 / 0.72 / 1.0000 / 0.65 …」的成对冲突，
+            //  视觉上就是按钮闪烁 / 再次出现。
+            //
+            //  把延迟从 400ms 改到 3000ms，冲突起点同步后移 → 确认是我们造成的。
+            //
+            //  对策：改完布局后，持续 500ms 把按钮 alpha 钉在 1
+            //  （此时面板已完全展开，按钮本就该是 1），冲突过去后自动停止。
+            // ══════════════════════════════════════════════════════════
+
             // ── 7) 亮度/音量滑条：底边对齐「睡眠」2x1 组件的底边
             //   ⚠ 必须持续校正：vivo 在 onLayout 里会把高度改回去
             //     （实测标记 slider-grow-576 已写入，但界面仍 560），
             //     只做一次等于白做。挂 PreDraw 逐帧幂等修正。
-            if (ENABLE_SLIDER_ALIGN) {
-                alignSliderBottom(root);
+            // ⚠ 无论 ENABLE_SLIDER_ALIGN 与否，都要挂 preDraw（亮度条居中需要有)
+            if (true) {
+                if (ENABLE_SLIDER_ALIGN) alignSliderBottom(root);
                 if (sSliderPredrawRoot != root) {
                     sSliderPredrawRoot = root;
                     final java.lang.ref.WeakReference<View> wr =
@@ -393,7 +445,11 @@ final class QsTopBarStyler {
                             new android.view.ViewTreeObserver.OnPreDrawListener() {
                                 public boolean onPreDraw() {
                                     View r = wr.get();
-                                    if (r != null) alignSliderBottom(r);
+                                    if (r != null) {
+                                        if (ENABLE_SLIDER_ALIGN) alignSliderBottom(r);
+                                        shiftBrightnessMirror(r);
+                                        dumpSliderGeom(r);
+                                    }
                                     return true;
                                 }
                             });
@@ -1750,8 +1806,20 @@ final class QsTopBarStyler {
 
                 int cw = ch.getWidth();
                 // 子宽 > 父宽 → 有右扩溢出
-                if (pw > 0 && cw > pw + 1 && !isOverflowFixed(ch)) {
-                    float shift = (cw - pw) / 2f;   // 均分：左移一半
+                if (pw > 0 && cw > pw + 1) {
+                    // ══════════════════════════════════════════════════
+                    // ⚠⚠ 恢复「一次性」行为（2026-12-07 用户反馈）
+                    // ══════════════════════════════════════════════════
+                    //  用户：「还是不能像原生一样顺畅，还是有右移感」。
+                    //
+                    //  原因：我把它改成幂等后，挂在 preDraw 上**每帧**核对
+                    //  并可能写 translationX。而 vivo 在亮度条转场动画期间
+                    //  也在平滑移动它 —— 两边每帧互相覆盖，就产生跳变感。
+                    //
+                    //  恢复：只在第一次（布局稳定后）修正一次，之后完全放手。
+                    //  亮度条转场交给 vivo 自己处理，这才是「原生顺畅」。
+                    // ══════════════════════════════════════════════════
+                    float shift = (cw - pw) / 2f;
                     ch.setTranslationX(ch.getTranslationX() - shift);
                     sOverflowFixed.add(new java.lang.ref.WeakReference<>(ch));
                     counter[0]++;
@@ -1861,7 +1929,14 @@ final class QsTopBarStyler {
     }
 
     /** 滑条底边对齐开关。 */
-    private static final boolean ENABLE_SLIDER_ALIGN = true;
+    /**
+     * 滑条对齐（底边对齐睡眠磁贴 + 图标处理）。
+     *
+     * ⚠ 2026-12-07 临时关闭：用户要求「关掉滑条处理验证原生」，
+     *   确认「音量图标偏上 28px」到底是原生就有的、还是我们改高度后造成的。
+     *   验证完再决定恢复方式。
+     */
+    private static final boolean ENABLE_SLIDER_ALIGN = false;
 
     /** 滑条底边相对睡眠磁贴底边的额外下探量（px）。调大 = 更长。 */
     private static final int SLIDER_EXTRA_PX = 0;
@@ -1969,6 +2044,12 @@ final class QsTopBarStyler {
                 return;
             }
 
+            // ⚠ 2026-12-07 停用：alignVolumeIconToBrightness 造成
+            //   translationY 反馈振荡（标记 vol-icon-align--114 等），
+            //   原因是 preDraw 里用 getLocationOnScreen（含 translation）
+            //   反算增量并累加。已停用，图标位置交还原生。
+            // alignVolumeIconToBrightness(root);
+
             int targetBottom = findSleepTileBottom(root);
             if (targetBottom <= 0) return;
             int wantBottom = targetBottom + SLIDER_EXTRA_PX;
@@ -2030,17 +2111,89 @@ final class QsTopBarStyler {
                 int barTop = pb[1] + bar.getTop();
                 int barH = bar.getHeight();
 
+                // ⚠ 统一用 baseH（第一步量到的公共高度）做基准，
+                //   而不是各自的 barH —— 两条滑条 barH 可能不同
+                //   （vivo 会把其中一条临时改尺寸），各算各的就会一大一小。
                 int myNeed = wantBottom - barTop;
-                if (myNeed <= barH) continue;
-                float myScale = myNeed / (float) barH;
-                // 单条闸门：超出合理范围说明这条滑条此刻不是正常形态，跳过
+                if (myNeed <= baseH) continue;             // 已达标
+                float myScale = myNeed / (float) baseH;
                 if (myScale <= 1.0f || myScale > 1.15f) continue;
 
-                bar.setPivotX(bar.getWidth() / 2f);
-                bar.setPivotY(0f);
-                if (Math.abs(bar.getScaleX() - myScale) > 0.0005f) bar.setScaleX(myScale);
-                if (Math.abs(bar.getScaleY() - myScale) > 0.0005f) bar.setScaleY(myScale);
-                lastMark = "slider-scale-" + (int) (myScale * 1000);
+                // ══════════════════════════════════════════════════════
+                // ⚠⚠ 不缩放，改用**高度 + 位置**调整
+                // ══════════════════════════════════════════════════════
+                //  用户反馈（2026-12-07）：
+                //    「整个滑条的形状放大不太合理，全去查系统原生」
+                //    「会异常往下放大，正常是平衡放大的」
+                //
+                //  实测原生结构（uiautomator dump）：
+                //    vivo_volume_slider_summary  y=1148..1708  h=560
+                //      ├─ View (填充)            y=1661..1708  h=47   ← 底部
+                //      └─ vivo_volume_slider_icon y=1542..1662  h=120  ← 底部
+                //    睡眠磁贴                     y=1476..1724  底边 1724
+                //
+                //  目标：滑条底边对齐 1724（差 16px）。
+                //
+                //  ⚠ scaleY 的本质问题：它是**视觉缩放**，
+                //    会把圆角、边框、图标全部按比例拉伸，
+                //    和原生滑条的「整体形状」完全不是一回事 ——
+                //    这就是「形状放大不合理」的来源。
+                //
+                //  正解：**改 LayoutParams 高度**（真布局），
+                //  让滑条自然变高，圆角/描边/图标都保持原尺寸。
+                //  向下延伸：底边不动（原生贴在底部），只把顶部抬高。
+                // ══════════════════════════════════════════════════════
+                // ══════════════════════════════════════════════════════
+                // ⚠⚠ 两条滑条必须用**同一个顶边**，否则形状不对齐
+                // ══════════════════════════════════════════════════════
+                //  用户反馈（2026-12-07）：「整个滑条的形状放大不太合理」。
+                //  实测：亮度条 h=560 没变，音量条 h=604 变高 →
+                //  两条顶部差 22px、底部差 22px，看起来一大一小。
+                //
+                //  原因：每条各自用「自己的 barTop」算 need，
+                //  而两条的 barTop 本来就差 26px（760 vs 1064 是 x，
+                //  y 相同 1148；但 getTop() 相对父级可能不同）。
+                //
+                //  正解：用**父容器顶边**作为统一基准（两条父容器同高同 y）。
+                // ══════════════════════════════════════════════════════
+                // 用 baseH 算增量：两条滑条最终高度必须**完全一致**
+                float d = myNeed - baseH;
+                if (d <= 0.5f) continue;
+                if (d > baseH * 0.25f) continue;      // 闸门：最多增 25%
+
+                // 还原任何历史 scale（改用真布局，不再缩放）
+                if (Math.abs(bar.getScaleY() - 1f) > 0.0005f) bar.setScaleY(1f);
+                if (Math.abs(bar.getScaleX() - 1f) > 0.0005f) bar.setScaleX(1f);
+
+                int newH = baseH + Math.round(d);     // 两条最终同高
+                ViewGroup.LayoutParams blp = bar.getLayoutParams();
+                if (blp != null && blp.height != newH) {
+                    blp.height = newH;
+                    bar.setLayoutParams(blp);
+                    CcGroupExpand.debugMarkStatic("slider-h-" + newH);
+                }
+                float s = 1f;   // 供下方 icon 处理使用（不再缩放）
+
+                // ══════════════════════════════════════════════════════
+                // ⚠⚠ 图标是滑条的子 View，会被一起缩放 → 位置漂移
+                // ══════════════════════════════════════════════════════
+                //  用户反馈（2026-12-07）：「音量条的图标没有跟着变，
+                //  还在原地，显突兀」。
+                //
+                //  实测 dump：
+                //    vivo_volume_slider_summary [1064,1148][1288,1708]
+                //      vivo_volume_slider_icon  [1116,1542][1236,1662]
+                //  图标贴在滑条**底部**。滑条以中心为轴放大后，
+                //  图标被推到了更靠下的位置，看起来和滑条脱节。
+                //
+                //  对策：给图标施加**反向缩放**，抵消父级缩放，
+                //  让它保持原来的视觉大小和位置。
+                //    图标 pivot 设在自己中心
+                //    图标 scale = 1/s
+                //    图标 translationY 补偿位置漂移
+                // ══════════════════════════════════════════════════════
+                // 不再缩放 → 图标无需反向变换，交给原生布局自然处理
+                lastMark = "slider-h-" + newH;
             }
             if (lastMark != null && !sSliderScaled) {
                 sSliderScaled = true;
@@ -2185,6 +2338,285 @@ final class QsTopBarStyler {
      * 二级菜单打开时调用：主面板的滑条此时不该再被缩放，
      * 之前算出来的 scale 必须撤掉，否则会停留在放大状态。
      */
+    /**
+     * 抵消滑条缩放对子图标的影响。
+     *
+     * 父级 bar 以 (W/2, H/2) 为轴放大 s 倍后，子 View 中心相对父级的
+     * 偏移会被放大：newOffset = oldOffset * s。
+     * 要让图标视觉位置不变，需要：
+     *   icon.scale = 1/s           （抵消尺寸）
+     *   icon.translationY = -offsetY * (s-1)   （抵消位置漂移）
+     * 其中 offsetY = icon中心Y - bar中心Y。
+     */
+    private static void counterScaleIcon(View bar, float s, int barH) {
+        try {
+            String[] iconIds = {"vivo_volume_slider_icon", "vivo_brightness_slider_icon"};
+            for (String id : iconIds) {
+                View icon = findByIdName(bar, id, 0);
+                if (icon == null) continue;
+
+                icon.setPivotX(icon.getWidth() / 2f);
+                icon.setPivotY(icon.getHeight() / 2f);
+
+                float inv = 1f / s;
+                if (Math.abs(icon.getScaleX() - inv) > 0.0005f) icon.setScaleX(inv);
+                if (Math.abs(icon.getScaleY() - inv) > 0.0005f) icon.setScaleY(inv);
+
+                // ══════════════════════════════════════════════════════
+                // 位置补偿：让图标回到「视觉合理的位置」
+                // ══════════════════════════════════════════════════════
+                //  实测（2026-12-07 dump）：
+                //    滑条  y=1148..1708 (h=560)
+                //    图标  y=1542..1662 (h=120)  ← 原本就贴在底部
+                //
+                //  滑条以中心为轴放大后，底边向下延伸，图标被推到更靠下，
+                //  视觉上「沉到底部」，很突兀。
+                //
+                //  用户要求：图标要跟着滑条一起「平衡」地变化。
+                //  → 把图标放到滑条的**视觉中心**（不发散、不贴边）
+                // ══════════════════════════════════════════════════════
+                int iconTop = icon.getTop();
+                int iconH = icon.getHeight();
+                if (iconH <= 0) continue;
+
+                // 目标：图标中心 = 滑条中心
+                int barCenterY = barH / 2;
+                int iconCenterY = iconTop + iconH / 2;
+                float dy = barCenterY - iconCenterY;
+                // 父级缩放会把子级的位移按 s 放大，所以这里除以 s 预补偿
+                float ty = dy / s;
+                if (Math.abs(icon.getTranslationY() - ty) > 0.5f) {
+                    icon.setTranslationY(ty);
+                }
+                CcGroupExpand.debugMarkStatic("slider-icon-counter-" + (int)(inv*1000));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 把音量图标对齐到亮度图标的同一基准。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 实测差异（2026-12-07 dump）
+     * ══════════════════════════════════════════════════════════════
+     *  亮度滑条 y=1148..1708
+     *    └─ 轨道 View        y=1508..1708 h=200
+     *        └─ Switch(图标) y=1578..1698 h=120   中心 1638
+     *
+     *  音量滑条 y=1148..1708
+     *    ├─ 填充 View         y=1683..1708 h=25    （音量小时很矮）
+     *    └─ vivo_volume_slider_icon y=1542..1662 h=120  中心 1602
+     *
+     *  → 音量图标比亮度图标**高 36px**，视觉上「偏上」。
+     *    这是 vivo 原生布局差异：音量图标锚定在填充区上方，
+     *    而亮度图标锚定在固定轨道里。
+     *
+     *  修法：把音量图标 translationY 下移，对齐到亮度图标的中心。
+     * ══════════════════════════════════════════════════════════════
+     */
+    /**
+     * 用几何找亮度滑条的图标（那个 120 高的 Switch）。
+     *
+     * 判据：
+     *   · 是 android.widget.Switch
+     *   · 高度在 110~130 之间（实测 120）
+     *   · 中心 x 在屏幕左半（亮度条在左，音量条在右）
+     *   · 中心 y 在滑条区域（1100~1750）
+     */
+    private static View findBrightSliderIconByGeometry(View v, int depth) {
+        if (v == null || depth > 14) return null;
+        if (v instanceof android.widget.Switch) {
+            int[] loc = new int[2];
+            v.getLocationOnScreen(loc);
+            int w = v.getWidth();
+            int h = v.getHeight();
+            int cx = loc[0] + w / 2;
+            int cy = loc[1] + h / 2;
+            if (h >= 100 && h <= 140 && cy > 1100 && cy < 1780 && cx < 720) {
+                return v;
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = findBrightSliderIconByGeometry(g.getChildAt(i), depth + 1);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 全树找「亮度滑条里的图标」—— 即 content-desc 含「亮度」的 Switch。
+     * 优先匹配「自动亮度」，否则任何含「亮度」的。
+     */
+    private static View findSliderIconByDesc(View v, int depth, int pass) {
+        if (v == null || depth > 12) return null;
+        if (v instanceof android.widget.Switch) {
+            CharSequence cd = null;
+            try {
+                cd = v.getContentDescription();
+            } catch (Throwable ignored) {
+            }
+            if (cd != null) {
+                String t = cd.toString();
+                if (pass == 0 && t.contains("自动亮度")) return v;
+                if (pass == 1 && t.contains("亮度")) return v;
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = findSliderIconByDesc(g.getChildAt(i), depth + 1, pass);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    /** 递归找第一个 Switch（亮度滑条里的图标就是它）。 */
+    private static View findSwitchDeep(View v, int depth) {
+        if (v == null || depth > 4) return null;
+        if (v instanceof android.widget.Switch) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = findSwitchDeep(g.getChildAt(i), depth + 1);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    private static void alignVolumeIconToBrightness(View root) {
+        try {
+            View volIcon = findByIdName(root, "vivo_volume_slider_icon", 0);
+            View volBar = findByIdName(root, "vivo_volume_slider_summary", 0);
+            if (volIcon == null || volBar == null) return;
+
+            int[] vb2 = new int[2];
+            volBar.getLocationOnScreen(vb2);
+            int volBarTop = vb2[1];
+            int volBarH = volBar.getHeight();
+            int volIconH = volIcon.getHeight();
+            if (volBarH <= 0 || volIconH <= 0) return;
+
+            // 亮度图标中心占滑条高度的比例：实测 (1632-1148)/560 = 0.864
+            int targetCenter = volBarTop + Math.round(volBarH * 0.864f);
+            int[] vb = new int[2];
+            volIcon.getLocationOnScreen(vb);
+            int curCenter = vb[1] + volIconH / 2;
+
+            float dy = targetCenter - curCenter;
+            if (Math.abs(dy) <= 2f) {
+                if (Math.abs(volIcon.getTranslationY()) > 0.5f) volIcon.setTranslationY(0f);
+                return;
+            }
+            if (Math.abs(volIcon.getTranslationY() - dy) > 1f) {
+                volIcon.setTranslationY(dy);
+                CcGroupExpand.debugMarkStatic("vol-icon-align-" + (int) dy);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 亮度条独占显示时，把它居中。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 实测（2026-12-07 dump / 截图）
+     * ══════════════════════════════════════════════════════════════
+     *  主面板（正常）：
+     *    亮度条  x=760..984   中心 872   ← 左列，正常
+     *    音量条  x=1064..1288 中心 1176  ← 右列，正常
+     *
+     *  亮度条独占形态（滑动亮度条后控制中心收起）：
+     *    只剩亮度条，**仍在 x=760..984** → 中心 872，
+     *    而屏幕中心是 720 → 视觉上明显偏右 152px。
+     *
+     * 判据：音量条不可见 = 亮度条独占。
+     * 处置：把亮度条左移 (中心 - 屏幕中心)，使其居中。
+     * ══════════════════════════════════════════════════════════════
+     */
+    /**
+     * 把两条滑条的实时几何写到 /sdcard/slider_geom.txt。
+     * 只在不同时才写，避免刷盘。
+     */
+    private static String sLastGeom;
+    private static boolean sSoloShifted;
+
+    private static void dumpSliderGeom(View root) {
+        try {
+            View b = findByIdName(root, "vivo_brightness_slider_summary", 0);
+            View v = findByIdName(root, "vivo_volume_slider_summary", 0);
+            if (b == null) return;
+            int[] bl = new int[2];
+            b.getLocationOnScreen(bl);
+            String s = "bright x=" + bl[0] + " w=" + b.getWidth() + " tx=" + b.getTranslationX()
+                    + " y=" + bl[1] + " h=" + b.getHeight()
+                    + " vis=" + b.getVisibility() + " a=" + b.getAlpha();
+            if (v != null) {
+                int[] vl = new int[2];
+                v.getLocationOnScreen(vl);
+                s += "\nvol    x=" + vl[0] + " w=" + v.getWidth() + " tx=" + v.getTranslationX()
+                        + " y=" + vl[1] + " vis=" + v.getVisibility() + " a=" + v.getAlpha()
+                        + " shown=" + v.isShown();
+            } else {
+                s += "\nvol    NULL";
+            }
+            if (s.equals(sLastGeom)) return;
+            sLastGeom = s;
+            CcGroupExpand.writeFileStatic("/sdcard/slider_geom.txt", s + "\n");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 独立形态（滑动亮度条后只剩亮度条）时，亮度条比一级滑条右偏约 14px。
+     *
+     * 实测（2026-12-07，用户截图 1380 宽 → 换算 1440）：
+     *   一级滑条（主面板）        中心 872（设备 dump: 760..984）
+     *   独立形态亮度条            中心 886
+     *   → 右偏 14px
+     *
+     * 原因推断：独立形态下布局重建，centerOverflow 的 12.5px 左移
+     *   没有完整生效（只差一部分），所以这里补足 14px。
+     *
+     * 判据：音量条不可见 = 亮度条独占。
+     */
+
+    /**
+     * 独立形态的亮度条是 **qs_brightness_mirror**（镜像控件），
+     * 它不跟随控制中心整体的 12.5px 左移。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 实测（2026-12-07 uiautomator dump，独立形态保持时）
+     * ══════════════════════════════════════════════════════════════
+     *   主面板   vivo_brightness_slider_summary  x=748 w=249 中心 872.5
+     *   独立形态 qs_brightness_mirror          x=751 w=269 中心 885.5
+     *
+     *  vivo 原生两者本来就差 13px。
+     *  而我们对主面板施加了 -12.5px（centerOverflow），
+     *  mirror 是**独立的另一个 View**，没被 centerOverflow 覆盖到，
+     *  于是视觉差变成 13 + 12.5 = 25.5px → 用户看到的「滑动瞬间右移」。
+     *
+     *  → 给 mirror 同样施加 -12.5px，让两者重新对齐。
+     * ══════════════════════════════════════════════════════════════
+     */
+    private static void shiftBrightnessMirror(View root) {
+        try {
+            View m = findByIdName(root, "qs_brightness_mirror", 0);
+            if (m == null) return;
+            float want = -12.5f;
+            if (Math.abs(m.getTranslationX() - want) > 1f) {
+                m.setTranslationX(want);
+                CcGroupExpand.debugMarkStatic("mirror-shift-" + (int) want);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void resetSliderScale(View root) {
         try {
             String[] ids = {"vivo_brightness_slider_summary", "vivo_volume_slider_summary"};
@@ -2197,6 +2629,14 @@ final class QsTopBarStyler {
                 }
                 if (Math.abs(bar.getScaleY() - SLIDER_SCALE_NONE) > 0.0005f) {
                     bar.setScaleY(SLIDER_SCALE_NONE);
+                }
+                // 子图标同步复位
+                for (String iid : new String[]{"vivo_volume_slider_icon", "vivo_brightness_slider_icon"}) {
+                    View icon = findByIdName(root, iid, 0);
+                    if (icon == null) continue;
+                    if (Math.abs(icon.getScaleX() - 1f) > 0.0005f) icon.setScaleX(1f);
+                    if (Math.abs(icon.getScaleY() - 1f) > 0.0005f) icon.setScaleY(1f);
+                    if (Math.abs(icon.getTranslationY()) > 0.5f) icon.setTranslationY(0f);
                 }
             }
         } catch (Throwable t) {
@@ -2474,15 +2914,39 @@ final class QsTopBarStyler {
         try {
             if (container == null || setting == null || edit == null) return;
 
-            // ── 1) 清掉**所有**旧 spacer（不只保留一个，先归零）
-            java.util.List<View> stale = new java.util.ArrayList<>();
+            // ══════════════════════════════════════════════════════════
+            // ⚠⚠ 已经正确就**什么都不做**（2026-12-07 alpha-trace 实证）
+            // ══════════════════════════════════════════════════════════
+            //  旧写法每次都 removeView 旧 spacer 再 addView 新的。
+            //  而 remove/add 子 View 会让 vive 的 AnimatableProperty
+            //  系统**重新绑定动画属性** → 额外再播一遍 header 淡入
+            //  （trace 里看到的成对冲突：1.0000 / 0.9288 / 1.0000 …）。
+            //
+            //  实测：延迟改 400ms / 1500ms 都一样，说明不是时机问题，
+            //  而是每次 apply 都重建 spacer 这个动作本身。
+            //
+            //  现在：先扫一遍，若已存在**恰好一个**且在正确位置，直接返回。
+            // ══════════════════════════════════════════════════════════
+            int iSet0 = indexOfChild(container, setting);
+            int iEdit0 = indexOfChild(container, edit);
+            java.util.List<View> existing = new java.util.ArrayList<>();
             for (int i = 0; i < container.getChildCount(); i++) {
                 View c = container.getChildAt(i);
-                if (SPACER_TAG.equals(c.getTag())) stale.add(c);
+                if (SPACER_TAG.equals(c.getTag())) existing.add(c);
             }
-            for (View c : stale) container.removeView(c);
-            if (!stale.isEmpty()) {
-                CcGroupExpand.debugMarkStatic("spacer-purged-" + stale.size());
+            if (existing.size() == 1) {
+                int sIdx = container.indexOfChild(existing.get(0));
+                // 期望位置：setting 和 edit 之间
+                if (iSet0 >= 0 && iEdit0 >= 0
+                        && sIdx == Math.min(iSet0, iEdit0) + 1) {
+                    return;   // 已正确，绝不重建
+                }
+            }
+
+            // 需要重建：先清掉所有旧 spacer
+            for (View c : existing) container.removeView(c);
+            if (!existing.isEmpty()) {
+                CcGroupExpand.debugMarkStatic("spacer-purged-" + existing.size());
             }
 
             // ── 2) 重新插一个，紧跟在 setting 之后（即两按钮之间）

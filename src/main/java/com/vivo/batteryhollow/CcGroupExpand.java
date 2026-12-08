@@ -834,6 +834,10 @@ final class CcGroupExpand {
             debugMark("hotzone-hook-installed");
             if (IDENTIFY_LONGPRESS) {
                 installLongPressProbe(xposed, sink);
+        installAlphaTrace(xposed, sink);
+        // ⚠ 2026-12-07 回退：installHeaderAlphaControl 拦截 instantCollapsed
+        //   后 vivo 状态机卡住、控制中心打不开、界面全黑。已停用。
+        // installHeaderAlphaControl(xposed, pluginCl, sink);
         installBackInterceptor(xposed, pluginCl, sink);
             }
         } catch (Throwable t) {
@@ -939,6 +943,167 @@ final class CcGroupExpand {
 
         debugMark("back-hook-count-" + hooked);
         sink.log(Log.INFO, TAG, "back interceptor hooked " + hooked);
+    }
+
+    /**
+     * 追踪顶部按钮的 alpha 写入 —— 用来定位「按钮出现两次」的真正来源。
+     *
+     * 记录：谁调的（调用栈）、改成多少。
+     * 只记录「设置 / 编辑」两个按钮，其他 View 直接放行。
+     */
+    /**
+     * 接管 VivoSuperQSHeader.setViewAlpha —— 修「顶部按钮出现两次」。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * alpha-trace 拿到的证据（2026-12-07）
+     * ══════════════════════════════════════════════════════════════
+     *  vivo 在 QS 中心初始化时会跑**两轮**弹簧动画：
+     *    第 1 轮  QSCenterWindowView.instantCollapsed  →  0 → 1.0
+     *       ↓ resetSpringItemState（归零）
+     *    第 2 轮  QSCenterWindowView.instantExpand     →  0 → 1.0
+     *
+     *  这就是用户看到的「按钮出现两次」。是 vivo 原生行为，
+     *  但两轮之间间隔极短、且第一轮对应的界面还没展开完，
+     *  所以视觉上就是「闪了一下再出现」。
+     *
+     * ── 处理办法 ────────────────────────────────────────────────
+     *  接管 setViewAlpha，**把 collapsed 那一轮直接吃掉**
+     *  （保持 alpha=0，不启动第一轮弹簧），只让 expand 那一轮生效。
+     *
+     *  判据：调用栈里出现 `instantCollapsed` 就是第一轮，直接写 0 返回。
+     */
+    private static void installHeaderAlphaControl(final XposedInterface xposed,
+                                                  final ClassLoader pluginCl,
+                                                  final CcBigCardCorner.LogSink sink) {
+        try {
+            Class<?> cls = Class.forName(
+                    "com.vivo.systemuiplugin.systemui.vivoqscenter.view.VivoSuperQSHeader",
+                    false, pluginCl);
+            java.lang.reflect.Method m = null;
+            for (java.lang.reflect.Method cand : cls.getDeclaredMethods()) {
+                if ("setViewAlpha".equals(cand.getName())) {
+                    m = cand;
+                    break;
+                }
+            }
+            if (m == null) {
+                debugMark("hdr-alpha-no-method");
+                return;
+            }
+            m.setAccessible(true);
+            final java.lang.reflect.Method target = m;
+            xposed.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        if (isFromInstantCollapsed()) {
+                            // 第一轮：强制 alpha=0，不播放弹簧
+                            Object[] args = chain.getArgs().toArray();
+                            for (int i = 0; i < args.length; i++) {
+                                if (args[i] instanceof Float) args[i] = 0f;
+                                else if (args[i] instanceof Integer) args[i] = 0;
+                            }
+                            debugMark("hdr-alpha-skip-collapsed");
+                            return target.invoke(chain.getThisObject(), args);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return chain.proceed();
+                }
+            });
+            debugMark("hdr-alpha-control-ok");
+            sink.log(Log.INFO, TAG, "header alpha control installed");
+        } catch (Throwable t) {
+            debugMark("hdr-alpha-control-fail");
+            sink.log(Log.WARN, TAG, "header alpha control skip: " + t);
+        }
+    }
+
+    /** 当前调用栈里是否有 QSCenterWindowView.instantCollapsed。 */
+    private static boolean isFromInstantCollapsed() {
+        for (StackTraceElement e : Thread.currentThread().getStackTrace()) {
+            String c = e.getClassName();
+            if (c.endsWith("QSCenterWindowView") && "instantCollapsed".equals(e.getMethodName())) {
+                return true;
+            }
+            if (c.endsWith("VivoSuperQSHeader") || c.endsWith("QSCenterWindowView")) continue;
+            if (c.startsWith("com.vivo.batteryhollow")) continue;
+            if (c.startsWith("java.lang.Thread")) continue;
+        }
+        return false;
+    }
+
+    private static void installAlphaTrace(final XposedInterface xposed,
+                                          final CcBigCardCorner.LogSink sink) {
+        try {
+            java.lang.reflect.Method m = android.view.View.class
+                    .getDeclaredMethod("setAlpha", float.class);
+            m.setAccessible(true);
+            xposed.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        Object self = chain.getThisObject();
+                        if (self instanceof android.view.View) {
+                            android.view.View v = (android.view.View) self;
+                            String n = "";
+                            try {
+                                int id = v.getId();
+                                if (id != android.view.View.NO_ID) {
+                                    String r = v.getResources().getResourceName(id);
+                                    int s = r != null ? r.indexOf('/') : -1;
+                                    n = s >= 0 ? r.substring(s + 1) : "";
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            if ("vivo_icon_setting".equals(n) || "vivo_icon_edit".equals(n)) {
+                                float a = (Float) chain.getArg(0);
+                                StringBuilder sb = new StringBuilder();
+                                sb.append(n).append(" alpha=").append(a)
+                                  .append(" t=").append(android.os.SystemClock.uptimeMillis())
+                                  .append('\n');
+                                StackTraceElement[] st = Thread.currentThread().getStackTrace();
+                                int cnt = 0;
+                                for (StackTraceElement e : st) {
+                                    String c = e.getClassName();
+                                    if (c.startsWith("java.lang.Thread")) continue;
+                                    if (c.startsWith("com.vivo.batteryhollow")) continue;
+                                    sb.append("    ").append(c).append('.').append(e.getMethodName())
+                                      .append(':').append(e.getLineNumber()).append('\n');
+                                    if (++cnt >= 14) break;
+                                }
+                                appendAlphaTrace(sb.toString());
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return chain.proceed();
+                }
+            });
+            debugMark("alpha-trace-installed");
+            sink.log(Log.INFO, TAG, "alpha trace installed");
+        } catch (Throwable t) {
+            debugMark("alpha-trace-fail");
+            sink.log(Log.WARN, TAG, "alpha trace skip: " + t);
+        }
+    }
+
+    private static int sAlphaTraceCount;
+
+    private static synchronized void appendAlphaTrace(String s) {
+        if (sAlphaTraceCount > 200) return;   // 上限，防刷盘
+        sAlphaTraceCount++;
+        try {
+            java.io.FileOutputStream out = new java.io.FileOutputStream(
+                    "/sdcard/alpha_trace.txt", true);
+            try {
+                out.write(s.getBytes("UTF-8"));
+                out.write("---\n".getBytes("UTF-8"));
+            } finally {
+                out.close();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void installLongPressProbe(final XposedInterface xposed,
@@ -1191,11 +1356,33 @@ final class CcGroupExpand {
                                            Object groupView,
                                            final CcBigCardCorner.LogSink sink) {
         try {
-            if (sMiniApplied) return;
+            // ⚠ 2026-12-08：改成按 br 实例判断，而不是一次性全局标志。
+            //   原来 sMiniApplied=true 后，vivo 重建视图树产生的**新 br**
+            //   不会被挂上 sMini，概览区就消失了。
+            if (sMiniApplied && br.getBackground() == sMini) return;
             sMiniApplied = true;
-            sMini = new CcMiniCluster();
+            sBgCellForDebug = br;   // 调试用：记录 br_container 引用
+            if (sPendingDebugRx && !sDebugRxDone) {
+                installDebugReceiver(br.getContext());
+            }
+            if (sMini == null) sMini = new CcMiniCluster();
+            // 注入 Context，供 CcMiniCluster 加载模块的矢量图标资源
+            CcMiniCluster.sCtxForRes = br.getContext();
             hideCellContent(br, sMini);
+            // ⚠ 先让 MiniHub 把真实状态同步进来，再应用原生状态
+            //   （2026-12-08：修复概览区「过一会儿才显示正确图标」的时序问题）
+            try {
+                android.content.Context c = br.getContext();
+                MiniHub.ensureLoaded(c);
+                MiniHub.syncRealStates(c);
+            } catch (Throwable ignored) {
+            }
             applyStatesFromGroup(groupView, sink);
+            // 状态同步完，立即重绘一次
+            try {
+                sMini.invalidateSelf();
+            } catch (Throwable ignored) {
+            }
             try {
                 // ⚠ 必须用连接组 View 的 ClassLoader（插件 loader）。
                 //   br 是 android.widget.FrameLayout，它的 loader 是 boot，
@@ -1216,25 +1403,75 @@ final class CcGroupExpand {
             br.setLongClickable(true);
             br.setOnLongClickListener(new android.view.View.OnLongClickListener() {
                 public boolean onLongClick(android.view.View v) {
+                    // ══════════════════════════════════════════════════
+                    // ⚠ 2026-12-08 修「长按卡死」
+                    // ══════════════════════════════════════════════════
+                    //  上一版在这里**同步**跑完 tryOpenNativeDetail：
+                    //    Class.forName ×N → createTile ×7 → createTileRecord ×7
+                    //    （后者内部 inflate View + tile.init + refreshAllState）
+                    //  全在主线程串行，直接卡死 UI。
+                    //
+                    //  现在：长按回调只做「立即返回 + 后台准备 + 主线程挂载」，
+                    //  并在关键步骤做异常隔离，任何一个失败都不阻塞。
+                    // ══════════════════════════════════════════════════
+                    final android.view.View host = v;
                     try {
-                        // ⚠ 用 getRootView() 拿最顶层容器，
-                        //   它一定是 NotificationShadeWindowView（全屏 1440x3168），
-                        //   加进去的二级页面才不会被裁剪。
-                        android.view.View root = v.getRootView();
-                        if (root == null) root = v;
-                        debugMark("minihub-root-"
-                                + root.getClass().getSimpleName()
-                                + "-" + root.getWidth() + "x" + root.getHeight());
-                        MiniHub.ensureLoaded(v.getContext());
-                        MiniHub.setQsRoot(root);
-                        // ⚠ 只走自建路径。
-                        //   vivo 的 showDetailDialog(tileId) 已证明无法注入自定义内容
-                        //   （mDetailLayout 恒为 null），不再尝试。
-                        MiniHub.openFrom(v, root, v.getContext());
+                        if (sPluginClForHub == null) {
+                            sPluginClForHub = groupView.getClass().getClassLoader();
+                            debugMark("minihub-pcl-captured");
+                        }
+                        MiniHub.ensureLoaded(host.getContext());
                     } catch (Throwable t) {
                         debugMark("minihub-launch-fail");
+                        return true;
                     }
-                    return true;      // 吃掉事件，不触发原生的飞行模式长按
+
+                    // ══════════════════════════════════════════════════
+                    // ⚠ 线程模型（2026-12-08）
+                    // ══════════════════════════════════════════════════
+                    //  Android View 只能在主线程创建 —— 所以创建必须回主线程。
+                    //  但「卡死」的根因是**一次同步做完 7 个 tile 的全部工作**。
+                    //
+                    //  解法：后台线程先做类加载预热（Class.forName 很慢，
+                    //  且是纯 CPU，不碰 View），完成后再 post 主线程做
+                    //  createTile/createTileRecord。这样主线程上只剩真正
+                    //  必需的建 View 工作，且类已经加载好了，不会卡住。
+                    // ══════════════════════════════════════════════════
+                    MiniHub.prewarmMiniHubClasses();
+                    try {
+                        new Thread(new Runnable() {
+                            public void run() {
+                                // 只有类加载预热，不创建任何 View
+                                NativeTiles.prewarm(sPluginClForHub);
+                                host.post(new Runnable() {
+                                    public void run() {
+                                        boolean ok = false;
+                                        try {
+                                            ok = tryOpenNativeDetail(host);
+                                        } catch (Throwable t) {
+                                            debugMark("minihub-native-err");
+                                        }
+                                        if (ok) {
+                                            debugMark("minihub-native-ok");
+                                            return;
+                                        }
+                                        debugMark("minihub-native-fallback");
+                                        try {
+                                            android.view.View root = host.getRootView();
+                                            if (root == null) root = host;
+                                            MiniHub.setQsRoot(root);
+                                            MiniHub.openFrom(host, root, host.getContext());
+                                        } catch (Throwable t) {
+                                            debugMark("minihub-fallback-fail");
+                                        }
+                                    }
+                                });
+                            }
+                        }, "minihub-warm").start();
+                    } catch (Throwable t) {
+                        debugMark("minihub-thread-fail");
+                    }
+                    return true;      // 吃掉事件，不让系统去处理飞行模式长按
                 }
             });
             debugMark("minihub-longpress-armed");
@@ -1247,6 +1484,14 @@ final class CcGroupExpand {
                 ClassLoader pcl = groupView.getClass().getClassLoader();
                 sPluginClForHub = pcl;
                 MiniHub.probeDetailApi(pcl);
+                // ⚠ 此时插件 CL 才可用，在这里安装 vivo 互传 hook
+                //   （installHooks 阶段拿不到插件 CL，会 ClassNotFoundException）
+                // ⚠⚠ 2026-12-08 紧急禁用：
+                //   hook 系统 VivoShareController 后调用 toggleVivoShare()
+                //   会导致**整机软重启**（用户实测：一点互传就重启）。
+                //   永久禁用这个 hook，互传恢复成「切换无效」的安全状态。
+                //   不要重新启用，除非彻底搞清崩溃根因。
+                // if (sXposedForHook != null) { VivoShareHook.install(...); }
             } catch (Throwable ignored) {
             }
 
@@ -1260,10 +1505,198 @@ final class CcGroupExpand {
     }
 
     private static CcMiniCluster sMini;
+
+    // ══════════════════════════════════════════════════════════════
+    // 原生详情容器（2026-12-08）—— 原生级二级菜单
+    // ══════════════════════════════════════════════════════════════
+    //  把内容交给 vivo 自己的 VivoQSDetail：
+    //    VivoQSDetail.handleShowingDetail(adapter, from, colors..., tileView)
+    //  系统负责 mContent.addView + animateMergedPanel + animateIn。
+    //
+    //  返回 true 表示已交给系统容器；false 让调用方回退到旧实现。
+    // ══════════════════════════════════════════════════════════════
+    /** 上次打开时间，用于重入保护。 */
+    private static long sLastOpenAt;
+
+    /** 系统 dimen 是否已探测过（只跑一次）。 */
+    private static boolean sResProbed;
+
+    /**
+     * 打开原生详情页。
+     *
+     * 返回 true 表示「已处理」（无论成功或限流），调用方不应回退；
+     * 返回 false 表示环境不具备（拿不到 ClassLoader / 内容构建失败），
+     * 调用方可以回退到旧实现。
+     */
+    static boolean tryOpenNativeDetail(final android.view.View from) {
+        try {
+            final android.content.Context ctx = from.getContext();
+            if (ctx == null) return false;
+
+            // 重入保护：连按长按会叠加多个实例
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - sLastOpenAt < 400L) {
+                debugMark("native-throttled");
+                return true;
+            }
+            sLastOpenAt = now;
+
+            // 上次的磁贴若还留着，先销毁
+            try {
+                NativeTiles.destroyAll();
+            } catch (Throwable ignored) {
+            }
+
+            // 一次性探测系统 dimen（只读，写 /sdcard/qs_dimen.txt）
+            if (!sResProbed) {
+                sResProbed = true;
+                try {
+                    QsResProbe.dump(ctx);
+                } catch (Throwable ignored) {
+                }
+            }
+
+            // 插件 ClassLoader（br 的 loader 是 boot，拿不到 vivo 类）
+            ClassLoader pcl = sPluginClForHub;
+            if (pcl == null && from.getClass().getClassLoader() != null
+                    && canLoadForHub(from.getClass().getClassLoader())) {
+                pcl = from.getClass().getClassLoader();
+            }
+            if (pcl == null) {
+                debugMark("native-no-pcl");
+                return false;
+            }
+
+            // 构建内容（系统原生磁贴）
+            android.view.View content = NativeDetailContent.build(ctx, null, pcl);
+            if (content == null) {
+                debugMark("native-no-content");
+                return false;
+            }
+
+            NativeDetail.setSink(new NativeDetail.LogSink() {
+                public void log(int priority, String tag, String msg) {
+                    // 落盘诊断
+                }
+            });
+
+            return NativeDetail.show(
+                    pcl, ctx, content, from,
+                    0xFF0A84FF,          // tileColor
+                    0xFF3A3A3C,          // inactiveColor
+                    0xFF0A84FF,          // iconBgColor
+                    true,                // isActive
+                    null);               // tileView（可空）
+        } catch (Throwable t) {
+            debugMark("native-err-" + t.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+
+    private static boolean canLoadForHub(ClassLoader cl) {
+        try {
+            Class.forName("com.vivo.systemuiplugin.systemui.vivoqscenter.VivoQSCenter",
+                    false, cl);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // 调试入口（2026-12-08）：远程触发二级菜单
+    // ══════════════════════════════════════════════════════════════
+    //  adb 的 input swipe 合成事件不满足长按判定（minTime 门限），
+    //  无法触发 br_container 的 onLongClickListener。
+    //  这里用 SystemUI 进程内的 receiver 直接调 openFrom。
+    // ══════════════════════════════════════════════════════════════
+    static void debugOpenHub() {
+        try {
+            android.view.View host = sBgCellForDebug;
+            if (host == null) {
+                debugMark("dbgopen-no-host");
+                return;
+            }
+            // 2026-12-08：和长按走同一条路 —— 优先原生容器
+            MiniHub.ensureLoaded(host.getContext());
+            if (tryOpenNativeDetail(host)) {
+                debugMark("dbgopen-native-ok");
+                return;
+            }
+            debugMark("dbgopen-native-fallback");
+            android.view.View root = host.getRootView();
+            if (root == null) root = host;
+            debugMark("dbgopen-" + root.getWidth() + "x" + root.getHeight());
+            MiniHub.ensureLoaded(host.getContext());
+            MiniHub.setQsRoot(root);
+            MiniHub.openFrom(host, root, host.getContext());
+            debugMark("dbgopen-ok");
+        } catch (Throwable t) {
+            debugMark("dbgopen-fail-" + t.getClass().getSimpleName());
+        }
+    }
+
+    /** 远程触发二级菜单用的 host 引用（installMiniCluster 时记录） */
+    static android.view.View sBgCellForDebug;
+
+    /** 调试广播是否需要延迟注册（currentApplication 为 null 时置位） */
+    static boolean sPendingDebugRx;
+
+    /** 调试广播是否已注册 */
+    private static boolean sDebugRxDone;
+
+    /**
+     * 注册调试广播接收器（用给定的 Context）。
+     * 收到 com.vivo.batteryhollow.DEBUG 且 extra cmd=open/close/glassprobe 时执行。
+     */
+    static void installDebugReceiver(android.content.Context c) {
+        if (sDebugRxDone || c == null) return;
+        sDebugRxDone = true;
+        try {
+            final android.content.BroadcastReceiver rx =
+                    new android.content.BroadcastReceiver() {
+                        @Override
+                        public void onReceive(android.content.Context cx,
+                                              android.content.Intent i) {
+                            try {
+                                String cmd = i.getStringExtra("cmd");
+                                debugMark("dbg-rx-" + cmd);
+                                if ("open".equals(cmd)) {
+                                    debugOpenHub();
+                                } else if ("close".equals(cmd)) {
+                                    MiniHub.close();
+                                } else if ("glassprobe".equals(cmd)) {
+                                    MiniHub.probeGlassApi();
+                                }
+                            } catch (Throwable t) {
+                                debugMark("dbg-rx-fail-" + t.getClass().getSimpleName());
+                            }
+                        }
+                    };
+            android.content.IntentFilter f = new android.content.IntentFilter(
+                    "com.vivo.batteryhollow.DEBUG");
+            c.registerReceiver(rx, f, android.content.Context.RECEIVER_EXPORTED);
+            debugMark("dbg-rx-registered");
+        } catch (Throwable t) {
+            debugMark("dbg-rx-regfail-" + t.getClass().getSimpleName());
+        }
+    }
+
+    /** 让概览区立即重绘（MiniHub 同步完真实状态后调用）。 */
+    static void refreshMiniCluster() {
+        try {
+            if (sMini != null) sMini.invalidateSelf();
+        } catch (Throwable ignored) {
+        }
+    }
     /** 插件 ClassLoader（长按打开 MiniHub 时要用）。 */
     private static ClassLoader sPluginClForHub;
 
     /** 供 MiniHub 取插件 ClassLoader。 */
+    /** 保存 XposedInterface，供插件 CL 就绪后安装 hook 用 */
+    static io.github.libxposed.api.XposedInterface sXposedForHook;
+
     static ClassLoader pluginClassLoaderForHub() {
         return sPluginClForHub;
     }

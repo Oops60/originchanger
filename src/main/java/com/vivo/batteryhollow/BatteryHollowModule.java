@@ -87,6 +87,64 @@ public class BatteryHollowModule extends XposedModule {
 
         log(Log.INFO, TAG, "onPackageReady: " + param.getPackageName());
 
+        // ── 调试广播：远程触发二级菜单 / 玻璃验证（2026-12-08）─────────
+        //   目的：adb 的 input swipe 合成事件不满足长按判定，
+        //   无法触发 br_container 的 onLongClickListener。
+        //   这里在 SystemUI 进程内注册一个 receiver，用 am broadcast 直接调。
+        //   ⚠ 仅供调试，正式版可移除。
+        try {
+            // ActivityThread 不在公开 SDK：走反射拿当前 Application
+            android.content.Context sysCtx = null;
+            try {
+                Class<?> at = Class.forName("android.app.ActivityThread");
+                java.lang.reflect.Method cm = at.getMethod("currentApplication");
+                Object app = cm.invoke(null);
+                if (app instanceof android.content.Context) {
+                    sysCtx = (android.content.Context) app;
+                }
+                CcGroupExpand.debugMarkStatic("dbg-at-" + (sysCtx != null ? "ok" : "null"));
+            } catch (Throwable t) {
+                CcGroupExpand.debugMarkStatic("dbg-at-fail-" + t.getClass().getSimpleName());
+            }
+            // 兜底：currentApplication 为 null 时，延迟到第一次 installMiniCluster
+            //   拿到 br_container 的 Context 后再注册
+            if (sysCtx == null) {
+                CcGroupExpand.sPendingDebugRx = true;
+                CcGroupExpand.debugMarkStatic("dbg-rx-deferred");
+            }
+            if (sysCtx != null) {
+                final android.content.BroadcastReceiver rx =
+                        new android.content.BroadcastReceiver() {
+                            @Override
+                            public void onReceive(android.content.Context c,
+                                                  android.content.Intent i) {
+                                try {
+                                    String cmd = i.getStringExtra("cmd");
+                                    CcGroupExpand.debugMarkStatic(
+                                            "dbg-rx-" + cmd);
+                                    if ("open".equals(cmd)) {
+                                        CcGroupExpand.debugOpenHub();
+                                    } else if ("close".equals(cmd)) {
+                                        MiniHub.close();
+                                    } else if ("glassprobe".equals(cmd)) {
+                                        MiniHub.probeGlassApi();
+                                    }
+                                } catch (Throwable t) {
+                                    CcGroupExpand.debugMarkStatic(
+                                            "dbg-rx-fail-" + t.getClass().getSimpleName());
+                                }
+                            }
+                        };
+                android.content.IntentFilter f = new android.content.IntentFilter(
+                        "com.vivo.batteryhollow.DEBUG");
+                sysCtx.registerReceiver(rx, f, android.content.Context.RECEIVER_EXPORTED);
+                CcGroupExpand.debugMarkStatic("dbg-rx-registered");
+            }
+        } catch (Throwable t) {
+            CcGroupExpand.debugMarkStatic("dbg-rx-regfail-"
+                    + t.getClass().getSimpleName());
+        }
+
         // 0) 媒体卡片控制按钮图标（集成自 qscard）
         //    目标 ImageButton 属于 com.vivo.musicmixcard 插件，hook 框架类
         //    ImageView 即可，不依赖插件 ClassLoader，直接装。
@@ -132,6 +190,15 @@ public class BatteryHollowModule extends XposedModule {
             });
         } catch (Throwable t) {
             Safety.fail("panel-glass", t);
+        }
+
+        // 2.7) vivo 互传控制器捕获（2026-12-08）
+        //   直接调 IVivoShareBasicService 会被 SELinux / Binder 权限拒绝，
+        //   改 hook 系统自己的 VivoShareController，复用它已绑好的服务。
+        try {
+            // ⚠ 互传 hook 已永久禁用（调用会导致软重启），见 CcGroupExpand
+        } catch (Throwable t) {
+            Safety.fail("vivoshare-hook", t);
         }
 
         // 3) 信号图标定制（集成自「有5G无箭头」，已适配 OS7 三参数签名）
@@ -234,6 +301,17 @@ public class BatteryHollowModule extends XposedModule {
             // P0-2 磁贴玻璃卡片：同样直接装（插件已加载是最常见路径，
             // 不能只依赖 PluginLoaderProbe 的「插件后加载」回调）
             installTileGlassOn(this, pluginCl);
+            // 原生级重构可行性探测（只读）：dump TileLayoutConfig 真实结构
+            try {
+                TileModelProbe.install(this, pluginCl, new TileModelProbe.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        BatteryHollowModule.this.log(priority, tag, msg);
+                    }
+                });
+            } catch (Throwable t) {
+                log(Log.WARN, TAG, "tile model probe fail: " + t);
+            }
             return;
         }
 

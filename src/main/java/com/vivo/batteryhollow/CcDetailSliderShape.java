@@ -62,7 +62,9 @@ final class CcDetailSliderShape {
     private static final String CLS_BASE_SB =
             "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsSeekBar";
 
-    private static final boolean ENABLED = true;
+    // ⚠ 2026-12-07 关闭：用户反馈「亮度条上下滑动时右偏」。
+    //   本类会改二级滑条尺寸/圆角，很可能是偏移来源。先关掉验证。
+    private static final boolean ENABLED = false;
 
     /** 是否改尺寸（圆角始终跟随宽度/2） */
     private static final boolean ENABLE_SIZE = true;

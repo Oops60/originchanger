@@ -98,7 +98,15 @@ final class CcGridTuner {
      *
      * 这样主界面和二级菜单的滑条宽度一致，视觉连贯。
      */
-    private static final float DETAIL_SB_W_DP = 133.5f;   // 300dp x (62.3/140) = 控制中心宽高比
+    // ⚠ 2026-12-07 改回原生 110dp：用户反馈「滑动亮度条后，控制中心消失、
+    //   只剩亮度条，此时亮度条相对主面板那条偏右」。
+    //
+    //   根因：原来设成 133.5dp（+21% 宽），但滑条的定位是**左对齐**的，
+    //   加宽的 23.5dp 全部向右侧溢出 → 看起来就是右偏。
+    //   实测原生 110dp 时是居中的。
+    //
+    //   若要再改宽，必须同时修正居中（改完宽度后补偿 margin/translation）。
+    private static final float DETAIL_SB_W_DP = 110.0f;   // 原生值
     private static final float DETAIL_SB_H_DP = 300.0f;   // 保持二级菜单原长度
     /** combine 分支同样处理 */
     private static final float DETAIL_C_H_DP = 300.0f;
