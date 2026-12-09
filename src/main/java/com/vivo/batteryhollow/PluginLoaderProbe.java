@@ -275,6 +275,18 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "tile glass install failed: " + t);
         }
+        // 插件类继承可行性探测（只读）：CL 隔离关系 + 抽象方法
+        try {
+            XposedInterface api0 = sXposed;
+            if (api0 != null) {
+                DetailGuard.install(api0, cl);
+                TileSizeDiag.install(api0, cl);
+                TileBgSizeFix.install(api0, cl);
+                PluginExtendProbe.probe(cl, PluginLoaderProbe.class.getClassLoader());
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "detailguard/extend probe failed: " + t);
+        }
         // 原生级重构探测：插件 ClassLoader 就绪后 dump TileLayoutConfig
         try {
             XposedInterface api = sXposed;

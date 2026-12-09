@@ -105,6 +105,27 @@ final class NativeTiles {
             Class.forName("com.vivo.systemuiplugin.android.systemui.qs.VivoQSTile", false, cl);
             Class.forName("com.vivo.systemuiplugin.android.systemui.qs.TileRecord", false, cl);
             sHost = obtainHost(cl);
+            if (sHost != null) {
+                // 预建全部 tile（createTile 不建 View，可在后台线程）
+                Method ct = findMethod(sHost.getClass(), "createTile",
+                        String.class, boolean.class);
+                if (ct != null) {
+                    List<Object> tiles = new ArrayList<>();
+                    for (String spec : SPECS) {
+                        try {
+                            Object t = ct.invoke(sHost, spec, false);
+                            tiles.add(t);
+                        } catch (Throwable ignored) {
+                            tiles.add(null);
+                        }
+                    }
+                    synchronized (sPreTiles) {
+                        sPreTiles.clear();
+                        sPreTiles.addAll(tiles);
+                    }
+                    mark("nativetiles-tiles-prebuilt-" + tiles.size());
+                }
+            }
             mark("nativetiles-prewarmed");
         } catch (Throwable t) {
             mark("nativetiles-prewarm-err-" + t.getClass().getSimpleName());
@@ -112,6 +133,9 @@ final class NativeTiles {
     }
 
     private static volatile Object sHost;
+
+    /** 后台预建的 tile 对象（与 SPECS 同序），主线程只负责转成 View。 */
+    private static final java.util.List<Object> sPreTiles = new ArrayList<>();
 
     private static void mark(String n) {
         try {
@@ -172,12 +196,37 @@ final class NativeTiles {
         }
     }
 
+    /**
+     * 取 TileSizeEnum 常量。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * ⚠ 2026-12-09 修 Bug：曾经这里无条件拼 "SIZE_" 前缀
+     * ══════════════════════════════════════════════════════════════
+     *  调用方传进来的 name 有带前缀、有不带的：
+     *    HostOverlay / SPECS 里是 "SIZE_2x2"、"SIZE_1x4"  （带）
+     *    旧代码 fallback 里是 "1x1"                       （不带）
+     *  老代码 `"SIZE_" + name` 对带前缀的会拼成
+     *  "SIZE_SIZE_2x2" → valueOf 抛异常 → null
+     *  → 再 fallback "1x1" → "SIZE_1x1" 成功
+     *
+     *  结果：**所有磁贴都被当成 SIZE_1x1**，
+     *  bgShape 拿到 1x1 的 203x203，
+     *  iconFrame 被钉成 203x203 —— 这就是二级菜单里
+     *  「528x528 格子里只有一个小圆」的真正原因。
+     *
+     *  实测证据（/sdcard/tile_size_diag.txt，2026-12-09）：
+     *    wifi      state.bgShape=203x203   ← 应为 SIZE_1x4 的 1161x216
+     *    bluetooth state.bgShape=203x203   ← 应为 SIZE_2x2 的 553x562
+     *    （同一份日志里系统自己的 iot = 1161x216，规格完全对得上）
+     * ══════════════════════════════════════════════════════════════
+     */
     private static Object enumValue(Class<?> cls, String name) {
+        if (cls == null || name == null) return null;
+        String full = name.startsWith("SIZE_") ? name : "SIZE_" + name;
         try {
-            @SuppressWarnings("unchecked")
-            Object v = cls.getMethod("valueOf", String.class).invoke(null, "SIZE_" + name);
-            return v;
+            return cls.getMethod("valueOf", String.class).invoke(null, full);
         } catch (Throwable t) {
+            mark("nativetiles-enum-miss-" + full);
             return null;
         }
     }
@@ -198,6 +247,45 @@ final class NativeTiles {
      *  改用 FLEX：工厂落到 default 分支 →
      *  VivoSuperQSTileViewImpl（完整卡片：玻璃背景 + 图标 + 标签），
      *  尺寸仍由 mTileSizeEnum（SIZE_1x4 / SIZE_2x2）驱动。
+     */
+    /**
+     * TileType 选择。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 2026-12-09：改为 CONNECT_GROUP_ITEM
+     * ══════════════════════════════════════════════════════════════
+     *  用户要的效果：「复制一级菜单 2x2 连接区的样式，
+     *  每个 2x2 磁贴左上角带对应圆图标」。
+     *
+     *  VivoPluginQSFactoryImplBase.createSuperTileViewV2 第 203-204 行：
+     *      if (tileType == CONNECT_GROUP_ITEM || VOLUME_GROUP_ITEM)
+     *          return new VivoSuperQSGroupItemTileViewImpl(...);
+     *
+     *  VivoSuperQSGroupItemTileViewImpl 正是连接组里那种
+     *  「卡片 + 圆图标」的样式（initView 里按 originIconSize
+     *  往 iconFrame 塞圆图标）。
+     *
+     *  ⚠ 早先试过 CONNECT_GROUP_ITEM 失败（只剩图标没卡片），
+     *    但那次真正的元凶是 enumValue() 把 "SIZE_" 前缀拼了两遍，
+     *    尺寸退化成 SIZE_1x1（203x203），卡片撑不出来。
+     *    该 bug 已修，现在配合 SIZE_2x2 应能得到完整卡片。
+     * ══════════════════════════════════════════════════════════════
+     */
+    /**
+     * TileType：FLEX（带卡片背景的标准磁贴）。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 2026-12-09 实测对比
+     * ══════════════════════════════════════════════════════════════
+     *  CONNECT_GROUP_ITEM → VivoSuperQSGroupItemTileViewImpl
+     *      纯色小圆 + 图标，**没有卡片背景**
+     *      （一级菜单连接区内那 3 个小圆点就是它）
+     *
+     *  FLEX → VivoSuperQSTileViewImpl
+     *      带玻璃卡片的完整磁贴（圆角矩形底 + 图标 + 文字）
+     *
+     *  用户要的是「2x2 大卡片 + 左上角圆图标」→ 用 FLEX。
+     * ══════════════════════════════════════════════════════════════
      */
     private static final String TILE_TYPE = "FLEX";
 
@@ -342,8 +430,19 @@ final class NativeTiles {
                         for (int c = 0; c < rowSlots[r].length; c++) {
                             int s = rowSlots[r][c];
                             if (s < 0 || s >= SPECS.length) continue;   // 占位无效，跳过
-                            View tv = createOne(ctx, cl, fHost, fCreateTile, fCreateRecord,
-                                    fModelCls, fSizeCls, fType, SPECS[s], SIZES[s]);
+                            // 优先用后台预建好的 tile（省掉工厂查找）
+                            Object pre = null;
+                            synchronized (sPreTiles) {
+                                if (s < sPreTiles.size()) pre = sPreTiles.get(s);
+                            }
+                            View tv;
+                            if (pre != null) {
+                                tv = buildRecordView(cl, fHost, fCreateRecord, fModelCls,
+                                        fSizeCls, fType, pre, SIZES[s], SPECS[s]);
+                            } else {
+                                tv = createOne(ctx, cl, fHost, fCreateTile, fCreateRecord,
+                                        fModelCls, fSizeCls, fType, SPECS[s], SIZES[s]);
+                            }
                             if (tv == null) {
                                 mark("nativetiles-null-" + SPECS[s]);
                                 continue;
@@ -394,20 +493,46 @@ final class NativeTiles {
                                   Object typeConnect,
                                   String spec, String sizeName) {
         try {
+            // 第二参数是 isCustomizerTile，不是 isSuperQsTile。
+            // VivoSuperQSTileHost.createTile 内部是
+            //     initViewStateCallbacks(true, z)
+            // 第一个参数（mIsSuperQsTile）硬编码 true，与本参数无关。
+            // 我们用的是系统自带磁贴，不是自定义磁贴 → false。
             Object tile = createTile.invoke(host, spec, false);
             if (tile == null) return null;
+            return buildRecordView(cl, host, createRecord, modelCls, sizeCls,
+                    typeConnect, tile, sizeName, spec);
+        } catch (Throwable t) {
+            mark("nativetiles-one-err-" + spec + "-" + t.getClass().getSimpleName());
+            return null;
+        }
+    }
 
+    /**
+     * 从已创建的 tile 生成 TileRecord 并取出系统 View。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * ⚠ 线程约束（2026-12-08）
+     * ══════════════════════════════════════════════════════════════
+     *  createTile()        只建 tile 对象（工厂查找 + setTileSpec +
+     *                      initViewStateCallbacks），**可以在后台线程**。
+     *  createTileRecord()  内部 createTileViewV2 → inflate View，
+     *                      **必须在主线程**。
+     *
+     *  这样切分后，主线程只承担 View 创建，不再做工厂查找。
+     */
+    private static View buildRecordView(ClassLoader cl, Object host,
+                                        Method createRecord, Class<?> modelCls,
+                                        Class<?> sizeCls, Object typeConnect,
+                                        Object tile, String sizeName, String spec) {
+        try {
             Object size = enumValue(sizeCls, sizeName);
             if (size == null) size = enumValue(sizeCls, "1x1");
             if (size == null) return null;
 
-            // tile.setVivoQSModel(new VivoQSModel(TileType, TileSizeEnum))
             Object model = modelCls.getConstructor(
                     Class.forName(CLS_TYPE, false, cl),
                     Class.forName(CLS_SIZE, false, cl)).newInstance(typeConnect, size);
-            // ⚠ 精确匹配参数类型：setVivoQSModel 来自 VivoQSTile 接口的
-            //   default 方法，getMethods() 能拿到，但只按名字匹配可能撞到
-            //   其它单参重载 → 必须校验参数类型是 VivoQSModel。
             Method setModel = null;
             for (Method m : tile.getClass().getMethods()) {
                 if (!m.getName().equals("setVivoQSModel")) continue;
@@ -432,13 +557,12 @@ final class NativeTiles {
 
             Object tileView = getField(record, "tileView");
             if (tileView instanceof View) {
-                View v = (View) tileView;
                 mark("nativetiles-view-" + spec);
-                return v;
+                return (View) tileView;
             }
             return null;
         } catch (Throwable t) {
-            mark("nativetiles-one-err-" + spec + "-" + t.getClass().getSimpleName());
+            mark("nativetiles-rec-err-" + spec + "-" + t.getClass().getSimpleName());
             return null;
         }
     }
@@ -473,6 +597,317 @@ final class NativeTiles {
             return null;
         }
     }
+
+    /**
+     * 把系统磁贴内部的背板/图标撑满整个磁贴（2026-12-09）。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 为什么要这一步
+     * ══════════════════════════════════════════════════════════════
+     *  TileSizeEnum 的构造器用位掩码决定 bg/icon 的 dimen：
+     *      bgWidth  = (i6 & 16) != 0 ? widthDimenRes  : 1996955620
+     *      bgHeight = (i6 & 32) != 0 ? heightDimenRes : 1996955620
+     *      iconW    = (i6 & 64) != 0 ? i3            : 1996955620
+     *      iconH    = (i6 & 128)!= 0 ? i4            : 1996955620
+     *  SIZE_2x2 / SIZE_1x4 的 i6 = 240 / 0，导致
+     *  **icon 用的是 1996955620 这个默认小尺寸** →
+     *  磁贴显示成一个小圆图标浮在 528x528 的空白里。
+     *
+     *  系统的本意是：这些尺寸只在「圆形小磁贴」场景用。
+     *  我们要的是铺满矩形，所以直接把子 View 的
+     *  LayoutParams 改成 MATCH_PARENT。
+     * ══════════════════════════════════════════════════════════════
+     */
+    static void stretchInnerViews(View tileView, int targetW, int targetH) {
+        // ══════════════════════════════════════════════════════════
+        // 2026-12-09 修正：**不再强制改写系统算好的尺寸**
+        // ══════════════════════════════════════════════════════════
+        //  历史：早先因为 enumValue() 拼错前缀（"SIZE_" + "SIZE_2x2"），
+        //  所有磁贴都退化成 SIZE_1x1，bgShape 只有 203x203，
+        //  当时用「强制改写 mQSTileBgShapeParams」来补救。
+        //
+        //  那个 bug 已修（enumValue 不再重复拼前缀），现在是
+        //  系统自己按 SIZE_2x2 / SIZE_1x4 正确算出 553x562 / 1161x216。
+        //  如果这里再强制改成占位尺寸，反而会破坏系统值并导致圆角裁切。
+        //
+        //  现在只做一件事：按实际尺寸重算圆角半径，
+        //  保证圆角与磁贴形状匹配（不做任何尺寸覆盖）。
+        // ══════════════════════════════════════════════════════════
+        try {
+            Object params = getField(tileView, "params");
+            if (params == null) return;
+            Object shape = getField(params, "mQSTileBgShapeParams");
+            if (shape == null) return;
+
+            int w = getIntField(shape, "mBgWidth");
+            int h = getIntField(shape, "mBgHeight");
+            // ⚠ 创建时 w/h 还是 0（copyFromState 尚未跑），不能因此整体 return，
+            //   否则下面的「图标移到左上角」永远不执行。
+            if (w > 0 && h > 0) {
+                int radius = (w == h) ? w / 2 : Math.min(w, h) / 4;
+                setIntField(shape, "mBgClipRadius", radius);
+                mark("nativetiles-radius-" + w + "x" + h + "-r" + radius);
+            }
+            if (w <= 0) w = targetW > 0 ? targetW : 528;
+
+            // ══════════════════════════════════════════════════════
+            // 图标移到左上角（2026-12-09 用户需求）
+            // ══════════════════════════════════════════════════════
+            //  结构（dump 实证）：
+            //    VivoSuperQSTileViewImpl          LinearLayout VERTICAL
+            //      ├─ iconFrame (FrameLayout)     背板 + 图标
+            //      │    ├─ VivoEffectSimpleView   玻璃底 MATCH_PARENT
+            //      │    └─ VivoQSIconViewImpl     图标 Gravity.CENTER
+            //      └─ VivoQSLabelTextView         文字
+            //
+            //  VivoBaseQSTileViewImpl.addChildView 第 190 行：
+            //      iconFrame.addView(iconView,
+            //          new FrameLayout.LayoutParams(mIconWidth, mIconHeight, 17));
+            //                                                   ↑ Gravity.CENTER
+            //  把它改成 TOP|START 并加大内边距，就是「卡片左上角圆图标」。
+            // ══════════════════════════════════════════════════════
+            Object iconFrame = getField(tileView, "iconFrame");
+            if (iconFrame instanceof android.view.ViewGroup) {
+                android.view.ViewGroup frame = (android.view.ViewGroup) iconFrame;
+                Object iconView = getField(tileView, "iconView");
+                if (iconView instanceof View) {
+                    View iv = (View) iconView;
+                    android.view.ViewGroup.LayoutParams lp = iv.getLayoutParams();
+                    if (lp instanceof android.widget.FrameLayout.LayoutParams) {
+                        android.widget.FrameLayout.LayoutParams flp =
+                                (android.widget.FrameLayout.LayoutParams) lp;
+                        int pad = Math.round(w * 0.075f);   // 让圆图标离边一点
+                        flp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
+                        flp.leftMargin = pad;
+                        flp.topMargin = pad;
+                        iv.setLayoutParams(flp);
+                        mark("nativetiles-icon-topleft-" + pad);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            mark("nativetiles-radius-err");
+        }
+    }
+
+    /** 反射读 int 字段（含父类链）。 */
+    private static int getIntField(Object o, String name) {
+        if (o == null) return -1;
+        Class<?> c = o.getClass();
+        while (c != null) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.getInt(o);
+            } catch (NoSuchFieldException e) {
+                c = c.getSuperclass();
+            } catch (Throwable t) {
+                return -1;
+            }
+        }
+        return -1;
+    }
+
+    /** 反射写 int 字段（含父类链）。 */
+    private static boolean setIntField(Object o, String name, int value) {
+        if (o == null) return false;
+        Class<?> c = o.getClass();
+        while (c != null) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                f.setInt(o, value);
+                return true;
+            } catch (NoSuchFieldException e) {
+                c = c.getSuperclass();
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /** 诊断：dump 磁贴内部结构（只写文件，不改任何东西）。 */
+    static void dumpTileTree(View tileView, String spec) {
+        if (!(tileView instanceof android.view.ViewGroup)) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append("=== ").append(spec).append(" ").append(tileView.getClass().getName())
+          .append(" ===\n");
+        dumpNode((android.view.ViewGroup) tileView, sb, 0);
+        CcGroupExpand.writeFileStatic("/sdcard/tile_tree_" + spec + ".txt", sb.toString());
+    }
+
+    private static void dumpNode(android.view.ViewGroup vg, StringBuilder sb, int d) {
+        if (d > 5) return;
+        for (int i = 0; i < vg.getChildCount(); i++) {
+            View c = vg.getChildAt(i);
+            StringBuilder pad = new StringBuilder();
+            for (int k = 0; k < d; k++) pad.append("  ");
+            android.view.ViewGroup.LayoutParams lp = c.getLayoutParams();
+            sb.append(pad).append("id=0x").append(Integer.toHexString(c.getId()))
+              .append(" ").append(c.getClass().getSimpleName())
+              .append(" lp=").append(lp == null ? "null"
+                      : (lp.width + "x" + lp.height))
+              .append(" size=").append(c.getWidth()).append("x").append(c.getHeight())
+              .append("\n");
+            if (c instanceof android.view.ViewGroup) {
+                dumpNode((android.view.ViewGroup) c, sb, d + 1);
+            }
+        }
+    }
+
+    /**
+     * 创建 connect_group 大卡（返回 View），并返回其承载的 TileRecord 便于注入。
+     *
+     * @return Object[]{View card, Object cardRecord}
+     */
+    static Object[] createConnectCard(Context ctx, ClassLoader cl, Object host) {
+        try {
+            Method createTile = findMethod(host.getClass(), "createTile",
+                    String.class, boolean.class);
+            Method createRecord = findMethod(host.getClass(), "createTileRecord",
+                    Class.forName("com.vivo.systemuiplugin.android.systemui.qs.VivoQSTile",
+                            false, cl));
+            if (createTile == null || createRecord == null) return null;
+
+            Object tile = createTile.invoke(host, "connect_group", false);
+            if (tile == null) return null;
+            Object record = createRecord.invoke(host, tile);
+            if (record == null) return null;
+            synchronized (sRecords) {
+                sRecords.add(record);
+            }
+            Object v = getField(record, "tileView");
+            if (!(v instanceof View)) return null;
+            mark("nativetiles-connectcard-made");
+            return new Object[]{v, record};
+        } catch (Throwable t) {
+            mark("nativetiles-connectcard-err-" + t.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** 创建一个磁贴的 TileRecord（不取 View，供注入连接卡用）。 */
+    static Object createTileRecordOnly(ClassLoader cl, Object host, String spec) {
+        try {
+            Method createTile = findMethod(host.getClass(), "createTile",
+                    String.class, boolean.class);
+            Method createRecord = findMethod(host.getClass(), "createTileRecord",
+                    Class.forName("com.vivo.systemuiplugin.android.systemui.qs.VivoQSTile",
+                            false, cl));
+            if (createTile == null || createRecord == null) return null;
+            Object tile = createTile.invoke(host, spec, false);
+            if (tile == null) return null;
+            // 小圆点样式
+            Class<?> modelCls = Class.forName(CLS_MODEL, false, cl);
+            Class<?> sizeCls = Class.forName(CLS_SIZE, false, cl);
+            Class<?> typeCls = Class.forName(CLS_TYPE, false, cl);
+            Object size = enumValue(sizeCls, "1x1_CONNECT_GROUP_ITEM");
+            if (size == null) size = enumValue(sizeCls, "1x1");
+            Object type = Enum.valueOf(typeCls.asSubclass(Enum.class),
+                    "CONNECT_GROUP_ITEM");
+            if (size != null) {
+                Object model = modelCls.getConstructor(
+                        Class.forName(CLS_TYPE, false, cl),
+                        Class.forName(CLS_SIZE, false, cl)).newInstance(type, size);
+                Method setModel = null;
+                for (Method m : tile.getClass().getMethods()) {
+                    if (!m.getName().equals("setVivoQSModel")) continue;
+                    if (m.getParameterCount() == 1
+                            && m.getParameterTypes()[0].isAssignableFrom(modelCls)) {
+                        setModel = m;
+                        break;
+                    }
+                }
+                if (setModel != null) {
+                    setModel.setAccessible(true);
+                    setModel.invoke(tile, model);
+                }
+            }
+            Object record = createRecord.invoke(host, tile);
+            if (record != null) {
+                synchronized (sRecords) {
+                    sRecords.add(record);
+                }
+            }
+            return record;
+        } catch (Throwable t) {
+            mark("nativetiles-reconly-err-" + t.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** 清空 overlay 的 spec 去重记录（每次打开菜单前调用）。 */
+    static void resetOverlaySpecs() {
+        sOverlaySpecs.clear();
+        mark("nativetiles-overlay-specs-reset");
+    }
+
+    /** 供外部（HubOverlay）取 host 对象。 */
+    static Object host(ClassLoader cl) {
+        Object h = sHost;
+        if (h == null) h = obtainHost(cl);
+        return h;
+    }
+
+    /**
+     * 供外部创建单个系统磁贴 View。
+     * 与 build() 走完全相同的路径（createTile + createTileRecord），
+     * 拿到的是系统原生组件。
+     */
+    /** 已创建过的 spec（防止同一 spec 建两次导致系统 tile 状态被破坏）。 */
+    private static final java.util.HashSet<String> sOverlaySpecs =
+            new java.util.HashSet<String>();
+
+    static View createTileView(Context ctx, ClassLoader cl, Object host,
+                               String spec, String sizeName) {
+        return createTileView(ctx, cl, host, spec, sizeName, 0, 0);
+    }
+
+    static View createTileView(Context ctx, ClassLoader cl, Object host,
+                               String spec, String sizeName,
+                               int targetW, int targetH) {
+        // ⚠ createTile 对同一 spec 返回同一个 tile 对象（系统内缓存），
+        //   重复 createTileRecord 会破坏该 tile 的状态 → ANR。
+        //   实测：1 个磁贴正常，2 个就 ANR → 就是这个问题。
+        if (!sOverlaySpecs.add(spec)) {
+            mark("nativetiles-dup-" + spec);
+            return null;
+        }
+        try {
+            Method createTile = findMethod(host.getClass(), "createTile",
+                    String.class, boolean.class);
+            Method createRecord = findMethod(host.getClass(), "createTileRecord",
+                    Class.forName("com.vivo.systemuiplugin.android.systemui.qs.VivoQSTile",
+                            false, cl));
+            if (createTile == null || createRecord == null) {
+                mark("nativetiles-no-method");
+                return null;
+            }
+            Class<?> modelCls = Class.forName(CLS_MODEL, false, cl);
+            Class<?> sizeCls = Class.forName(CLS_SIZE, false, cl);
+            Class<?> typeCls = Class.forName(CLS_TYPE, false, cl);
+            Object type = Enum.valueOf(typeCls.asSubclass(Enum.class), TILE_TYPE);
+            View tv = createOne(ctx, cl, host, createTile, createRecord,
+                    modelCls, sizeCls, type, spec, sizeName);
+            // ⚠ 脱离连接组容器后，系统磁贴内部的 lp=0 会把背板/图标
+            //   压成 0x0（见 /sdcard/tile_tree_wifi.txt 实证）。
+            //   这里把它们撑开，磁贴才能真正铺满占位矩形。
+            if (tv != null) {
+                try {
+                    // 目标尺寸由 HubOverlay 传进来（占位矩形的真实像素）
+                    stretchInnerViews(tv, targetW, targetH);
+                } catch (Throwable t) {
+                    mark("nativetiles-stretch-err");
+                }
+            }
+            return tv;
+        } catch (Throwable t) {
+            mark("nativetiles-ctv-err-" + t.getClass().getSimpleName());
+            return null;
+        }
+    }
+
 
     /**
      * 销毁已创建的 TileRecord（退出时调用，避免 tile 泄漏）。
@@ -522,6 +957,9 @@ final class NativeTiles {
         }
         // 清预热缓存，下次重新拿（host 可能已经被重建）
         sHost = null;
+        synchronized (sPreTiles) {
+            sPreTiles.clear();
+        }
         mark("nativetiles-destroyed-" + ok + "-" + fail);
     }
 

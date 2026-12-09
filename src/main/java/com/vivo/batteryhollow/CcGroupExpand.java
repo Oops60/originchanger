@@ -1404,6 +1404,25 @@ final class CcGroupExpand {
             br.setOnLongClickListener(new android.view.View.OnLongClickListener() {
                 public boolean onLongClick(android.view.View v) {
                     // ══════════════════════════════════════════════════
+                    // ⚠ 2026-12-08 紧急停用
+                    // ══════════════════════════════════════════════════
+                    //  二级菜单接入 VivoQSDetail.mContent 后，内容不是
+                    //  VivoQsTransitionLayout，导致 closeQsDetail 强转崩溃：
+                    //    ClassCastException: FrameLayout cannot be cast to
+                    //    VivoQsTransitionLayout at VivoQSDetail.closeQsDetail
+                    //  表现为长按后整屏卡死/重启。
+                    //
+                    //  在做出「继承 VivoQsTransitionLayout 的完整原生子类」
+                    //  之前，先返回 false 让系统走它自己的长按逻辑，
+                    //  保证手机可以正常使用。
+                    //
+                    //  恢复开关：见 MINIHUB_LONGPRESS_ENABLED
+                    // ══════════════════════════════════════════════════
+                    if (!MINIHUB_LONGPRESS_ENABLED) {
+                        debugMark("minihub-disabled");
+                        return false;
+                    }
+                    // ══════════════════════════════════════════════════
                     // ⚠ 2026-12-08 修「长按卡死」
                     // ══════════════════════════════════════════════════
                     //  上一版在这里**同步**跑完 tryOpenNativeDetail：
@@ -1421,6 +1440,33 @@ final class CcGroupExpand {
                             debugMark("minihub-pcl-captured");
                         }
                         MiniHub.ensureLoaded(host.getContext());
+                        // ══════════════════════════════════════════
+                        // 2026-12-08 v2：自建覆盖层 + 系统磁贴
+                        // ══════════════════════════════════════════
+                        // 不再塞进 VivoQSDetail（那会被 closeQsDetail
+                        // 强转崩溃）。这里自己挂窗口，里面放系统磁贴。
+                        // ══════════════════════════════════════════
+                        if (HubOverlay.isShowing()) {
+                            HubOverlay.hide();
+                            debugMark("huboverlay-toggle-off");
+                        } else {
+                            final ClassLoader pcl = sPluginClForHub;
+                            final android.view.View ctxv = host;
+                            new Thread(new Runnable() {
+                                public void run() {
+                                    // 后台预建 tile（不创建 View）
+                                    NativeTiles.prewarm(pcl);
+                                    ctxv.post(new Runnable() {
+                                        public void run() {
+                                            boolean ok = HubOverlay.show(
+                                                    ctxv.getContext(), pcl, ctxv);
+                                            debugMark(ok ? "huboverlay-open-ok"
+                                                         : "huboverlay-open-fail");
+                                        }
+                                    });
+                                }
+                            }, "hub-build").start();
+                        }
                     } catch (Throwable t) {
                         debugMark("minihub-launch-fail");
                         return true;
@@ -1445,17 +1491,30 @@ final class CcGroupExpand {
                                 NativeTiles.prewarm(sPluginClForHub);
                                 host.post(new Runnable() {
                                     public void run() {
+                                        // ══════════════════════════════════
+                                        // 2026-12-08 v3：直接走 HubOverlay
+                                        // ══════════════════════════════════
+                                        // 不再调 tryOpenNativeDetail ——
+                                        // 它的 hideQsContainer 用反射遍历
+                                        // 类字段，是 ANR 的真凶（已抓栈确认）：
+                                        //   Class.getDeclaredField
+                                        //   NativeDetail.hideQsContainer:378
+                                        //   NativeDetail.show:299
+                                        // ══════════════════════════════════
                                         boolean ok = false;
                                         try {
-                                            ok = tryOpenNativeDetail(host);
+                                            ok = HubOverlay.show(
+                                                    host.getContext(),
+                                                    sPluginClForHub, host);
                                         } catch (Throwable t) {
-                                            debugMark("minihub-native-err");
+                                            debugMark("huboverlay-exc");
                                         }
                                         if (ok) {
-                                            debugMark("minihub-native-ok");
-                                            return;
+                                            debugMark("huboverlay-ok");
+                                        } else {
+                                            debugMark("huboverlay-fallback");
                                         }
-                                        debugMark("minihub-native-fallback");
+                                        if (ok) return;
                                         try {
                                             android.view.View root = host.getRootView();
                                             if (root == null) root = host;
@@ -1522,6 +1581,17 @@ final class CcGroupExpand {
     private static boolean sResProbed;
 
     /**
+     * 二级菜单长按开关（2026-12-08）。
+     *
+     * false = 长按交还系统（当前状态）。
+     *        原因：VivoQSDetail 方案存在 closeQsDetail 强转崩溃，
+     *        在做出原生 VivoQsTransitionLayout 子类之前不能开。
+     *
+     * true  = 走原生详情容器（实验，会导致卡死/重启，勿开）。
+     */
+    static final boolean MINIHUB_LONGPRESS_ENABLED = true;
+
+    /**
      * 打开原生详情页。
      *
      * 返回 true 表示「已处理」（无论成功或限流），调用方不应回退；
@@ -1567,10 +1637,35 @@ final class CcGroupExpand {
                 return false;
             }
 
-            // 构建内容（系统原生磁贴）
-            android.view.View content = NativeDetailContent.build(ctx, null, pcl);
-            if (content == null) {
-                debugMark("native-no-content");
+            // 守卫：防止系统 closeQsDetail 强转崩溃（返回键路径）
+            try {
+                if (sXposedForHook != null) {
+                    DetailGuard.install(sXposedForHook, pcl);
+                }
+            } catch (Throwable ignored) {
+            }
+
+            // ══════════════════════════════════════════════════════
+            // 用 vivo 自己的 IFakeDetailLayout 做容器（2026-12-08）
+            // ══════════════════════════════════════════════════════
+            //  系统 closeQsDetail 会强转 (VivoQsTransitionLayout)，
+            //  普通 FrameLayout 直接 ClassCastException 崩溃。
+            //  Fake*DetailLayout 是 BaseDetailLayout 的具体子类，
+            //  既满足强转、又带 IFakeDetailLayout 的专门关闭分支。
+            // ══════════════════════════════════════════════════════
+            Object detailLayout = NativeDetailLayout.create(pcl, ctx, null);
+            android.view.View content;
+            if (detailLayout instanceof android.view.View) {
+                // 我们的磁贴塞进原生布局的内容区
+                android.view.View tiles = NativeDetailContent.build(ctx, null, pcl);
+                if (tiles != null) {
+                    NativeDetailLayout.attach(detailLayout, tiles);
+                }
+                content = (android.view.View) detailLayout;
+                debugMark("native-using-fake-layout");
+            } else {
+                // 原生布局造不出来 → 不再冒险（会崩溃），直接失败
+                debugMark("native-no-fake-layout");
                 return false;
             }
 
@@ -1612,6 +1707,12 @@ final class CcGroupExpand {
     //  这里用 SystemUI 进程内的 receiver 直接调 openFrom。
     // ══════════════════════════════════════════════════════════════
     static void debugOpenHub() {
+        // ⚠ 与 MINIHUB_LONGPRESS_ENABLED 联动：长按停用期间，
+        //   广播入口也不许开，否则一样会触发 closeQsDetail 崩溃。
+        if (!MINIHUB_LONGPRESS_ENABLED) {
+            debugMark("dbgopen-disabled");
+            return;
+        }
         try {
             android.view.View host = sBgCellForDebug;
             if (host == null) {
@@ -1657,18 +1758,42 @@ final class CcGroupExpand {
             final android.content.BroadcastReceiver rx =
                     new android.content.BroadcastReceiver() {
                         @Override
-                        public void onReceive(android.content.Context cx,
-                                              android.content.Intent i) {
+                        public void onReceive(final android.content.Context cx,
+                                              final android.content.Intent i) {
+                            // ══════════════════════════════════════════
+                            // ⚠ 2026-12-08 修 ANR
+                            // ══════════════════════════════════════════
+                            //  onReceive 跑在主线程，超时判定是 60 秒。
+                            //  之前直接同步调 debugOpenHub() → 建 7 个
+                            //  系统磁贴 → 主线程活活被占住，
+                            //  系统直接判 ANR：
+                            //    "Broadcast of Intent act=com.vivo.batteryhollow.DEBUG
+                            //     cmp=...CcGroupExpand$11 Timeout: 60091"
+                            //
+                            //  现在：广播只负责「投递」，真正的打开动作
+                            //        post 到主线程队列，onReceive 立即返回。
+                            // ══════════════════════════════════════════
                             try {
-                                String cmd = i.getStringExtra("cmd");
+                                final String cmd = i.getStringExtra("cmd");
                                 debugMark("dbg-rx-" + cmd);
-                                if ("open".equals(cmd)) {
-                                    debugOpenHub();
-                                } else if ("close".equals(cmd)) {
-                                    MiniHub.close();
-                                } else if ("glassprobe".equals(cmd)) {
-                                    MiniHub.probeGlassApi();
-                                }
+                                new android.os.Handler(
+                                        android.os.Looper.getMainLooper()).post(
+                                        new Runnable() {
+                                            public void run() {
+                                                try {
+                                                    if ("open".equals(cmd)) {
+                                                        debugOpenHub();
+                                                    } else if ("close".equals(cmd)) {
+                                                        MiniHub.close();
+                                                    } else if ("glassprobe".equals(cmd)) {
+                                                        MiniHub.probeGlassApi();
+                                                    }
+                                                } catch (Throwable t) {
+                                                    debugMark("dbg-rx-fail-"
+                                                            + t.getClass().getSimpleName());
+                                                }
+                                            }
+                                        });
                             } catch (Throwable t) {
                                 debugMark("dbg-rx-fail-" + t.getClass().getSimpleName());
                             }

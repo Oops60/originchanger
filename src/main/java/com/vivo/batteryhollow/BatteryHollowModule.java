@@ -295,6 +295,19 @@ public class BatteryHollowModule extends XposedModule {
         ClassLoader pluginCl = findPluginClassLoader(sysuiCl);
         if (pluginCl != null) {
             log(Log.INFO, TAG, "plugin ClassLoader found directly");
+            // 保存 XposedInterface，供 DetailGuard / 延迟安装使用
+            CcGroupExpand.sXposedForHook = this;
+            DetailGuard.install(this, pluginCl);
+            // 只读诊断：磁贴尺寸链路（不改变任何行为）
+            TileSizeDiag.install(this, pluginCl);
+            // 让 nomBgWidth 始终等于卡片尺寸（否则系统会把它改成 249）
+            TileBgSizeFix.install(this, pluginCl);
+            // 只读探测：插件类继承方案的可行性（写 /sdcard/plugin_extend.txt）
+            try {
+                PluginExtendProbe.probe(pluginCl,
+                        BatteryHollowModule.class.getClassLoader());
+            } catch (Throwable ignored) {
+            }
             QsNetworkCardStyler.install(this, pluginCl, sink);
             // 四宫格扩展（集成自 qscard）：也在插件 ClassLoader 上装
             installGrid4(this, pluginCl, sink);

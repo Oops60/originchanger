@@ -36,7 +36,17 @@ $JDK  = "C:\Users\Oops\.jdks\jbr-21.0.11\bin"
 $BT   = "D:\Android_SDK\build-tools\37.0.0"
 $KS   = "D:\rom\tmp\apkbuild\key.jks"
 $GRADLE_HOME = "D:\.gradle"
-$GRADLE = "D:\.gradle\wrapper\dists\gradle-9.7.1-bin\1w1c7tv4s851m17nbqdsro2tv\gradle-9.7.1\bin\gradle.bat"
+# Gradle 发行版路径会随 wrapper 更新而变（配 Gradle 版本号 + 哈希目录名）。
+# 不要写死：先按已知路径找，找不到就扫 dists 目录取最新的 gradle.bat。
+$GRADLE = "D:\.gradle\wrapper\dists\gradle-9.5.1-bin\iq79hdu3mqx29lgffhp8bfmx\gradle-9.5.1\bin\gradle.bat"
+if (-not (Test-Path $GRADLE)) {
+    $cand = Get-ChildItem -Path "$GRADLE_HOME\wrapper\dists" -Recurse -Filter "gradle.bat" -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match '\\bin\\gradle\.bat$' } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $cand) { throw "找不到 gradle.bat，请检查 $GRADLE_HOME\wrapper\dists" }
+    $GRADLE = $cand.FullName
+}
+Write-Host "gradle: $GRADLE"
 
 $srcApk = Join-Path $ROOT "app\build\outputs\apk\release\app-release.apk"
 $work   = Join-Path $ROOT "build\apk-final"
