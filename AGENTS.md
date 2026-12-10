@@ -1,14 +1,52 @@
 # AGENTS.md — OriginChanger 项目约定
 
 > 在这个仓库里工作的 agent 请先读本文件。
-> 项目：OriginChanger（HyperChanger 的 OriginOS 移植），包名 `com.vivo.batteryhollow`。
+> 项目：OriginChanger（HyperChanger 的 OriginOS 移植），包名 **`com.android.originchanger`**。
+
+> 🔴🔴 **2026-12-10 包名已正式从 `com.vivo.batteryhollow` 改为 `com.android.originchanger`。**
+> 源码目录是 `src/main/java/com/android/originchanger/` 和
+> `src/main/kotlin/com/android/originchanger/`。
+> **`com/vivo/batteryhollow/` 已经不存在了。看到旧包名一律视为过时的记忆，不要据此改代码。**
+
+---
+
+## 🔴 零之一、部署铁律：只能装带界面的包（最高优先级）
+
+**违反这一条会直接让用户的设置页消失，只留下 hook 功能。**
+
+| 允许安装 | 禁止安装 |
+|---|---|
+| `out/OriginChanger.apk`（~6 MB，含 `SettingsActivity`） | `out/BatteryHollow.apk`（~0.2 MB，**只有模块代码，没有界面**） |
+
+> `build.ps1` 的产物 `BatteryHollow.apk` **只能用来给 LSPosed 加载模块逻辑，
+> 绝不能 `pm install` 到设备上**。装上去之后桌面图标一点就
+> `ClassNotFoundException: com.android.originchanger.SettingsActivity` 闪退。
+>
+> **这个事故已经发生过 3 次（12-07、12-08、以及更早），每次都是我造成的。**
+> `deploy_elegant.ps1` 已经内置 `Test-ApkHasUi` 预检会在这种情况下直接 throw，
+> 但如果你绕过它直接 `pm install`，仍然会出问题。
+>
+> **动手装之前，先跑这一句自查：**
+> ```powershell
+> powershell -File .\tools\check-apk.ps1
+> ```
+> 它会检查当前装到设备上的包到底有没有界面。输出 `OK` 才继续。
+
+### 装完必须验证
+
+```powershell
+adb shell "am start -n com.android.originchanger/.SettingsActivity"
+adb shell "dumpsys activity activities | grep topResumedActivity"
+```
+
+必须是 `com.android.originchanger/.SettingsActivity`。**出现崩溃就立刻回滚。**
 
 ---
 
 ## ⚠️ 零、App 界面已经存在，不要另起炉灶
 
 **桌面图标打开的是 `SettingsActivity`，一个 Glassmio（Compose）四 Tab 设置页。
-源码在 `src/main/kotlin/com/vivo/batteryhollow/SettingsActivity.kt`。**
+源码在 `src/main/kotlin/com/android/originchanger/SettingsActivity.kt`。**
 
 > 🔴 **它是 Kotlin，不在 `src/main/java/` 下。**
 > 只 `grep`/`find` `*.java` 会看不到它，从而误以为"页面不存在"。
@@ -38,7 +76,7 @@
 `app/build.gradle.kts` 指向 `../src/main/java`、`../src/main/kotlin`、`../res`、
 `../AndroidManifest.xml` —— **源码只有一份，不要复制到 `app/src/` 下**。
 
-**新增的 Java 类放到 `src/main/java/com/vivo/batteryhollow/`**，两个构建都会带上。
+**新增的 Java 类放到 `src/main/java/com/android/originchanger/`**，两个构建都会带上。
 
 ### 构建陷阱
 
@@ -55,9 +93,9 @@
 
 ```bash
 # 带 UI：6 MB 左右，dex 里能找到 SettingsActivity
-adb -s <dev> shell "sh /data/local/tmp/ksu-root.sh 'ls -l /data/app/*/com.vivo.batteryhollow*/base.apk'"
+adb -s <dev> shell "sh /data/local/tmp/ksu-root.sh 'ls -l /data/app/*/com.android.originchanger*/base.apk'"
 
-# 不带 UI：0.2 MB（build.ps1 的产物）
+# 不带 UI：0.2 MB（build.ps1 的产物）—— 禁止安装
 ```
 
 装错版本的表现：桌面图标点了没反应或闪退。

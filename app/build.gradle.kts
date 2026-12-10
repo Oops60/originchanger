@@ -4,12 +4,12 @@ plugins {
 }
 
 android {
-    namespace = "com.vivo.batteryhollow"
+    namespace = "com.android.originchanger"
     compileSdk = 37
     compileSdkMinor = 1
 
     defaultConfig {
-        applicationId = "com.vivo.batteryhollow"
+        applicationId = "com.android.originchanger"
         minSdk = 31
         targetSdk = 36
         // 目标设备只有 arm64-v8a；把其它 ABI 排掉，省掉 x86/x86_64 的 native 库

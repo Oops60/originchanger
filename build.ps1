@@ -29,8 +29,22 @@ if ($LASTEXITCODE -ne 0) { throw "javac 失败" }
 
 Write-Host "=== 2) d8 转 dex ==="
 $classes = Get-ChildItem "$build\classes" -Recurse -Filter *.class | ForEach-Object { $_.FullName }
-& "$JDK\java.exe" -cp "$BT\lib\d8.jar" com.android.tools.r8.D8 --release --min-api 31 `
-    --lib $PLAT --classpath $API --output "$build\dex" $classes 2>&1 | ForEach-Object { $_ }
+# 90+ 个 class 的完整路径直接拼到命令行会超过 Windows 命令行长度上限
+# （报错「文件名或扩展名太长」），改用 d8 的参数文件传递。
+$argsFile = Join-Path $build "d8_args.txt"
+$argLines = New-Object System.Collections.Generic.List[string]
+$argLines.Add("--release")
+$argLines.Add("--min-api")
+$argLines.Add("31")
+$argLines.Add("--lib")
+$argLines.Add($PLAT)
+$argLines.Add("--classpath")
+$argLines.Add($API)
+$argLines.Add("--output")
+$argLines.Add((Join-Path $build "dex"))
+foreach ($c in $classes) { $argLines.Add($c) }
+[System.IO.File]::WriteAllLines($argsFile, $argLines.ToArray())
+& "$JDK\java.exe" -cp "$BT\lib\d8.jar" com.android.tools.r8.D8 "@$argsFile" 2>&1 | ForEach-Object { $_ }
 if ($LASTEXITCODE -ne 0) { throw "d8 失败" }
 
 Write-Host "=== 3) aapt2 编译资源 ==="
@@ -90,3 +104,29 @@ if ($LASTEXITCODE -ne 0) { throw "签名失败" }
 
 Write-Host "=== 完成 ==="
 Get-ChildItem $out | ForEach-Object { Write-Host "  $($_.Name)  $([math]::Round($_.Length/1KB,1)) KB" }
+
+# ============================================================
+#  ⚠⚠⚠  这个包【绝对不能】pm install 到设备上  ⚠⚠⚠
+# ============================================================
+#  BatteryHollow.apk 只有 Xposed 模块代码，**没有 SettingsActivity**。
+#  一旦装上去，桌面图标点了会闪退（ClassNotFoundException），
+#  用户看到的现象是「App 打不开，只剩 hook 功能」。
+#  这个事故已经发生过 3 次。
+#
+#  要装到设备上、要有设置页 → 用 tools\build-and-install.ps1 产出的
+#  out\OriginChanger.apk（~6 MB，含 UI）。
+#
+#  装之前自查：powershell -File tools\check-apk.ps1
+# ============================================================
+Write-Host ""
+Write-Host "================================================================" -ForegroundColor Yellow
+Write-Host "  !!! 禁止安装到设备 !!!" -ForegroundColor Yellow
+Write-Host "  out\BatteryHollow.apk 只有模块代码，没有设置页。" -ForegroundColor Yellow
+Write-Host "  装上去 = 桌面图标闪退 = App 打不开。" -ForegroundColor Yellow
+Write-Host "" -ForegroundColor Yellow
+Write-Host "  要装到设备请改用:" -ForegroundColor Yellow
+Write-Host "     powershell -File tools\build-and-install.ps1" -ForegroundColor Cyan
+Write-Host "  装之前自查:" -ForegroundColor Yellow
+Write-Host "     powershell -File tools\check-apk.ps1" -ForegroundColor Cyan
+Write-Host "================================================================" -ForegroundColor Yellow
+Write-Host ""

@@ -1,0 +1,628 @@
+package com.android.originchanger;
+
+import android.util.Log;
+
+import java.lang.reflect.Method;
+
+import io.github.libxposed.api.XposedInterface;
+
+/**
+ * 控制中心网格尺寸调校。
+ *
+ * 为什么从 QsUtils 的尺寸入口下手：
+ * vivo 的网格几何全部来自 dimen 资源，且统一经 QsUtils 取值。在出口处按 resId
+ * 返回定制值，等于让 vivo 自己用新尺寸重算布局 —— 编辑态的占位/拖拽/交换也由
+ * vivo 自己算，于是与普通态天然一致，不会跳变。
+ *
+ * 必须同时 hook 三个入口，否则一定跳变（smali 实证）：
+ *   普通态 VivoQSContainerAdapter$GridViewHolder  -> getFixedDimensionPixelOffset(0x77071f56)
+ *   编辑态 VivoQSConnectGroupEditView$GridAdapter -> getFixedDimensionPixelSize  (0x77071f56)
+ * 只接 Offset 会让编辑态仍读原值，长按瞬间布局跳变。
+ *
+ * vivo 网格资源原生值（res/values/dimens.xml）：
+ *   grid_h_spacing 20dp、grid_v_spacing 6dp
+ *   grid_inset_h -6dp、inset_top 22dp、inset_bottom 11dp
+ */
+final class CcGridTuner {
+
+    private static final String TAG = "CcGridTuner";
+
+    private static final String CLS_QS_UTILS =
+            "com.vivo.systemuiplugin.systemui.qs.utils.QsUtils";
+
+    static final int RES_GRID_H_SPACING    = 0x77071f55;
+    static final int RES_GRID_V_SPACING    = 0x77071f56;
+    static final int RES_GRID_INSET_BOTTOM = 0x77071f57;
+    static final int RES_GRID_INSET_H      = 0x77071f58;
+    static final int RES_GRID_INSET_TOP    = 0x77071f59;
+    /** 滑条图标距胶囊底部的 margin（原生 11.4dp） */
+    static final int RES_SEEKBAR_ICON_MARGIN = 0x77071db3;
+
+    // ── 部件尺寸（TileSizeEnum 的 dimen 资源）─────────────────────────
+    //
+    // TileSizeEnum 是 vivo 所有部件尺寸的唯一出口：
+    //   widthDimenRes  -> getWidthPx()  -> QsUtils.getFixedDimensionPixelSize()
+    //   heightDimenRes -> getHeightPx() -> 同上
+    //   bg/icon 的资源为 null 时回落 width/height。
+    // 尺寸在每次布局时实时取值，所以在这里拦截即可生效；
+    // 之前改 LayoutParams 无效，正因为每次布局都会从资源重新取。
+    //
+    // 滑条 = SIZE_2x1（rowSpan 1, columnSpan 2）。
+
+    /** SIZE_2x1 宽（原生 56dp = 224px）—— 音量/亮度滑条 */
+    static final int RES_TILE_2X1_W = 0x77071fea;
+    /** SIZE_2x1 高（原生 132dp = 528px） */
+    static final int RES_TILE_2X1_H = 0x77071fe9;
+    /** SIZE_1x1 宽（原生 56dp）—— 普通磁贴 */
+    static final int RES_TILE_1X1_W = 0x77071fe4;
+    /** SIZE_1x1 高（原生 74dp） */
+    static final int RES_TILE_1X1_H = 0x77071fdf;
+    /** SIZE_2x2 宽（原生 132dp）—— 大卡/媒体卡 */
+    static final int RES_TILE_2X2_W = 0x77071fec;
+    /** SIZE_2x2 高（原生 132dp） */
+    static final int RES_TILE_2X2_H = 0x77071feb;
+    /** SIZE_1x2 宽（原生 132dp） */
+    static final int RES_TILE_1X2_W = 0x77071fe8;
+    /** SIZE_1x2 高（原生 56dp） */
+    static final int RES_TILE_1X2_H = 0x77071fe5;
+
+    // ── 二级菜单滑条（长按滑条弹出的详情面板）─────────────────────
+    //
+    // 实测：seekbar_container = 440x1200 px = 110x300 dp
+    // 布局 vivo_brightness_tile_detail_layout_merge.xml:
+    //   VivoQsBrightnessDetailSeekBar
+    //     layout_width  = vivo_qs_brightness_detail_seekbar_width  = 110dp
+    //     layout_height = vivo_qs_brightness_detail_seekbar_height = 300dp
+    // 所以 XML 的 110x300 是生效值。
+    //
+    // 另有两个资源在代码里被用于覆盖（VivoQsBrightnessDetail L2162-2192）：
+    //   0x77071cc3 vivo_qs_brightness_detail_width_combine  = 300dp
+    //   0x77071cba vivo_qs_brightness_detail_height_combine = 100dp
+    // 这两个可能是横屏/其他分支使用，一并登记便于排查。
+
+    /** 二级菜单滑条宽（110dp） */
+    static final int RES_DETAIL_SB_W = 0x77071cbd;
+    /** 二级菜单滑条高（300dp） */
+    static final int RES_DETAIL_SB_H = 0x77071cbc;
+    /** 详情 combine 宽（300dp） */
+    static final int RES_DETAIL_CW = 0x77071cc3;
+    /** 详情 combine 高（100dp） */
+    static final int RES_DETAIL_CH = 0x77071cba;
+
+    /**
+     * 二级菜单滑条尺寸（dp）。
+     *
+     * 原生：110dp 宽 × 300dp 高（竖向）
+     * 目标：保持主界面滑条的宽度基准 62.3dp，
+     *       高度按 iOS 竖向滑条比例 140dp（与主界面一致）
+     *
+     * 这样主界面和二级菜单的滑条宽度一致，视觉连贯。
+     */
+    // ⚠ 2026-12-07 改回原生 110dp：用户反馈「滑动亮度条后，控制中心消失、
+    //   只剩亮度条，此时亮度条相对主面板那条偏右」。
+    //
+    //   根因：原来设成 133.5dp（+21% 宽），但滑条的定位是**左对齐**的，
+    //   加宽的 23.5dp 全部向右侧溢出 → 看起来就是右偏。
+    //   实测原生 110dp 时是居中的。
+    //
+    //   若要再改宽，必须同时修正居中（改完宽度后补偿 margin/translation）。
+    private static final float DETAIL_SB_W_DP = 110.0f;   // 原生值
+    private static final float DETAIL_SB_H_DP = 300.0f;   // 保持二级菜单原长度
+    /** combine 分支同样处理 */
+    private static final float DETAIL_C_H_DP = 300.0f;
+
+    // ── 尺寸体系（静态分析实证，2026-12-05）────────────────────────────
+    //
+    // vivo 的磁贴宽度遵循统一公式：
+    //     width(n) = n * 56 + (n-1) * 20        （n = 跨越的列数）
+    // 验证：
+    //     n=1:  56                                  -> 1x1 / 2x1 宽
+    //     n=2:  56*2 + 20 = 132                     -> 2x2 / 1x2 宽
+    //     n=4:  56*4 + 20*3 = 284                   -> 4x1 / 4x2 宽
+    // 高度同理（行方向），1 行 = 56，2 行 = 132。
+    //
+    // 这里的 20 与 vivo_super_qs_grid_horizontal_spacing(20dp) 一致；
+    // 注意它**不是** grid_vertical_spacing(6dp) —— 所以改垂直间距不会影响磁贴尺寸。
+    //
+    // iOS 26 同构公式（实测反推，误差 0.0px）：
+    //     列宽 68pt，列间距 15pt
+    //     4 列 + 3 间距 + 2 边距 38pt = 393pt  ✓
+    //
+    // 按占屏比例把 iOS 换算到 vivo 360dp：
+    //     列宽 68/393 = 17.30%  ->  62.3dp
+    //     间距 15/393 =  3.82%  ->  13.7dp
+    // 于是 vivo 的新公式应为：
+    //     width(n) = n * 62.3 + (n-1) * 13.7
+    //     n=1:  62.3    n=2: 138.3    n=4: 290.4
+
+    /** 列宽（dp）：iOS 68pt 占屏 17.30% -> 62.3dp */
+    private static final float COL_W_DP = 62.3f;
+
+    /** 列间距（dp）：iOS 15pt 占屏 3.82% -> 13.7dp */
+    private static final float COL_GAP_DP = 13.7f;
+
+    /** 单列宽 n 列的部件宽度 */
+    private static float spanWidthDp(int n) {
+        return n * COL_W_DP + (n - 1) * COL_GAP_DP;
+    }
+
+    /**
+     * 滑条宽度（dp）。= 1 列 = 62.3dp。
+     * iOS 66.0... 实测 204px/1179 = 17.30%，vivo 1440*0.1730 = 249px = 62.3dp。
+     */
+    private static final float TILE_2X1_W_DP = spanWidthDp(1);
+
+    /**
+     * 滑条高度（dp）。原生 132dp。
+     * iOS 452px/2556 = 17.68%，vivo 3168*0.1768 = 560px = 140.0dp。
+     */
+    private static final float TILE_2X1_H_DP = 140.0f;
+
+    /** 磁贴宽（dp）= 1 列 */
+    private static final float TILE_1X1_W_DP = spanWidthDp(1);
+
+    /**
+     * 磁贴高（dp）。原生 74dp。
+     *
+     * iOS 的 1x1 磁贴是正圆 68x68pt（宽高比 1.000），
+     * vivo 原生是 56x74dp（宽高比 0.757，偏高）。
+     * 要和 iOS 一致的形状，高度应与宽度相等 = 62.3dp。
+     * 但 vivo 磁贴内含文字标签，压到 62.3 会挤。
+     * 这里取 iOS 的占屏高比例：68/852 = 7.98% -> 792*0.0798 = 63.2dp。
+     */
+    private static final float TILE_1X1_H_DP = 63.2f;
+
+    /**
+     * 2x2 卡宽（dp）= 2 列 + 1 间距 = 138.3dp。
+     *
+     * 【重要】媒体卡（VivoQsMixMusicContainer）继承 ResizableContainerView，
+     * 尺寸走 supportSizes -> FlowItemResizeSizeResolver.resolve() -> columnWidthPx 算式，
+     * **不读这个资源**。资源值只在 columnWidthPx <= 0 的 else 分支才用到，运行时不会发生。
+     * 所以改这个值对媒体卡无效，ENABLE_TILE_2X2 保持关闭。
+     * 要改媒体卡需改 QSPanelGridConfig.columnWidthPx（需设备验证）。
+     */
+    private static final float TILE_2X2_W_DP = spanWidthDp(2);
+
+    /** 2x2 卡高（dp）：iOS 453px/2556 = 17.72% -> 140.4dp。同上，媒体卡不读此项。 */
+    private static final float TILE_2X2_H_DP = 140.4f;
+
+    /** 1x2 宽（dp）= 2 列 = 138.3dp */
+    private static final float TILE_1X2_W_DP = spanWidthDp(2);
+
+    /**
+     * 1x2 高（dp）。原生 56dp -> 62.0dp。
+     *
+     * 【修正】此前写成 33.8dp，基于错误的 iOS 假设（把 109px 当胶囊高）。
+     * 从放大 2 倍图实测 Focus 胶囊：上 1184、下 1384，高 200px = 66.7pt。
+     * 占屏高 200/2556 = 7.82% -> 792 * 0.0782 = 62.0dp。
+     */
+    private static final float TILE_1X2_H_DP = 62.0f;
+
+    // ── 4x1 媒体卡 ─────────────────────────────────────────────────
+    // 媒体卡（Not Playing 那条）在 vivo 是 SIZE_4x1？不——实测它走 SIZE_2x2。
+    // 但 iOS 里媒体卡是横贯全宽的 4x1 条，vivo 是 2x2 方卡，形态不同。
+    // 这里保留 SIZE_4x1 资源支持，供其他 4 列宽部件使用。
+
+    /** SIZE_4x1 宽（原生 284dp） */
+    static final int RES_TILE_4X1_W = 0x77071fee;
+    /** SIZE_4x1 高（原生 56dp） */
+    static final int RES_TILE_4X1_H = 0x77071fed;
+
+    /**
+     * 4x1 宽（dp）= 4 列 + 3 间距 = 290.3dp。
+     * iOS 媒体卡实测 954px = 80.92% 屏宽 -> 360*0.8092 = 291.3dp，差 1dp。
+     */
+    private static final float TILE_4X1_W_DP = spanWidthDp(4);
+
+    /**
+     * 4x1 高（dp）。原生 56dp。iOS 媒体卡实测 174px = 6.81% 屏高
+     * -> 792*0.0681 = 53.9dp。
+     */
+    private static final float TILE_4X1_H_DP = 53.9f;
+
+    // ── 连接卡内 4 个小磁贴 ────────────────────────────────────────
+    //
+    // 连接卡（connect_group -> SIZE_2x2）内部是 2x2 排列的 4 个小磁贴。
+    // 尺寸走路径 A（VivoSuperQSGroupItemTileViewImpl$$ExternalSyntheticLambda1
+    //   -> QsUtils.getFixedDimensionPixelSize），可直接拦截。
+    //
+    // 比例依据：
+    //   iOS 2x2 卡 453px，内部小圆直径 204px -> 小圆/大卡 = 0.450
+    //   vivo 原生  132dp，内部磁贴 46dp     -> 小磁贴/大卡 = 0.348
+    //   要让干扰接近 iOS：138.3 * 0.450 = 62.3dp（放大 1.354 倍）
+    //
+    //   校验：62.3dp 恰等于列宽，符合 iOS「小圆直径 = 列宽」的设计。
+    //   布局：2*62.3 + 13.7 = 138.3dp = 卡宽，其中 13.7dp 正好是列间距。
+    //
+    // 编辑态（ConnectGroupEditViewModel / DragManager）用同一常量，
+    // 所以普通态和编辑态会一起变，不会跳变。
+
+    /** 连接卡内磁贴 宽（原生 46dp） */
+    static final int RES_CG_ITEM_W = 0x77071fdd;
+    /** 连接卡内磁贴 高（原生 46dp） */
+    static final int RES_CG_ITEM_H = 0x77071fdc;
+    /** 带描述时的图标宽（原生 26dp） */
+    static final int RES_CG_DESC_ICON_W = 0x77071fde;
+    /** 描述图标上边距（原生 6dp） */
+    static final int RES_CG_DESC_ICON_MT = 0x77071fc0;
+    /** 描述文字上边距（原生 29dp） */
+    static final int RES_CG_DESC_TEXT_MT = 0x77071fc1;
+    /** 描述文字最大宽（原生 34dp） */
+    static final int RES_CG_DESC_TEXT_MAXW = 0x77071fc2;
+
+    /**
+     * 连接卡内磁贴尺寸（dp）。原生 46dp -> 50.8dp（放大 1.103 倍）。
+     *
+     * 【修正记录】此前误用 204px 当作 iOS 卡内小圆直径 —— 那是底部独立 1x1
+     * 磁贴的尺寸，不是卡内小圆。据此算出比例 0.450、目标 62.3dp，偏大 11.5dp。
+     *
+     * 从放大图实测 iOS 连接卡内的小圆：
+     *   蓝色 Wi-Fi 圆 162.5px、灰色飞行圆 170px，平均 166.2px = 55.4pt
+     *   比例 = 166.2 / 453 = 0.367
+     * vivo 卡宽 138.3dp × 0.367 = 50.8dp
+     */
+    private static final float CG_SCALE = 50.8f / 46f;   // 1.103
+    private static final float CG_ITEM_W_DP = 50.8f;
+    private static final float CG_ITEM_H_DP = 50.8f;
+    /** 内部件按同一比例放大 */
+    private static final float CG_DESC_ICON_W_DP = 26f * CG_SCALE;
+    private static final float CG_DESC_ICON_MT_DP = 6f * CG_SCALE;
+    private static final float CG_DESC_TEXT_MT_DP = 29f * CG_SCALE;
+    private static final float CG_DESC_TEXT_MAXW_DP = 34f * CG_SCALE;
+
+    /**
+     * 是否启用部件尺寸调整。
+     * 分批验证：滑条已验证通过，其余待设备确认后再打开。
+     *
+     * 注意 ENABLE_TILE_2X2 即使打开也无效 —— 媒体卡走 QSPanelGridConfig 算式，
+     * 不读 SIZE_2x2 的资源值（详见 docs/OriginChanger-布局总控体系.md 第九节）。
+     */
+    private static final boolean ENABLE_TILE_1X1 = true;
+    private static final boolean ENABLE_TILE_2X2 = true;    // 对连接卡有效（路径A），媒体卡无效（路径B）
+    private static final boolean ENABLE_TILE_1X2 = true;
+    private static final boolean ENABLE_DETAIL_SLIDER = false;   // 全量 Resources hook 风险太大，已停用
+    private static final boolean ENABLE_TILE_4X1 = true;
+    private static final boolean ENABLE_TILE_2X1 = true;
+    private static final boolean ENABLE_CG_ITEM = true;
+
+    /** 目标磁贴间隔（原生 6dp -> 10dp） */
+    private static final float GRID_SPACING_DP = 6f;   // 原生 6dp（不调）
+
+    /** 目标横向间距（原生 20dp）—— 不调，改它会让 4 列排不下 */
+    private static final float GRID_H_SPACING_DP = 20f;
+
+    /** 目标左右内缩（原生 -6dp -> +4dp，让面板有 iOS 那样的留白） */
+    private static final float GRID_INSET_H_DP = -6f;  // 原生 -6dp（不调）
+
+    /** 目标网格顶部内缩（原生 22dp -> 14dp，收紧上半部分间距） */
+    private static final float GRID_INSET_TOP_DP = 22f;  // 原生 22dp -> 40dp：整体下移
+
+    /**
+     * 滑条图标 margin（原生 11.4dp）。
+     *
+     * 实测 VivoQsSeekBar.onLayout：
+     *   y = getHeight() - mIcon.getHeight() - mIconMargin
+     * 图标位置是相对「底部」算的，所以滑条变高时图标会自动跟着下移，
+     * 不需要为高度变化补偿这个 margin —— 保持原生 11.4dp 即可。
+     *
+     * （之前设成 18dp 是为了补偿「用 LayoutParams 改高度不生效」那版，
+     *   现在尺寸走资源、高度真的会变，补偿反而会让图标偏离。）
+     */
+    private static final float SEEKBAR_ICON_MARGIN_DP = 11.4f;
+
+    /** 目标网格底部内缩（原生 11dp -> 14dp，与顶部对称） */
+    private static final float GRID_INSET_BOTTOM_DP = 11f;  // 原生 11dp（不调）
+
+    /** true = 完全不改值，完全走 vivo 原生尺寸（用户 2026-12-04 决定：网格间距不重要，恢复原生） */
+    private static final boolean PASSTHROUGH = false;
+
+    private static final int LOG_LIMIT = 30;
+    private static int logCount;
+
+    private CcGridTuner() {}
+
+    static void install(final XposedInterface xposed, final ClassLoader pluginCl,
+                        final CcBigCardCorner.LogSink sink) {
+        if (xposed == null || pluginCl == null) return;
+        int hooked = 0;
+        try {
+            Class<?> cls = Class.forName(CLS_QS_UTILS, false, pluginCl);
+            hooked += hookInt(xposed, cls, "getFixedDimensionPixelOffset", sink);
+            hooked += hookInt(xposed, cls, "getFixedDimensionPixelSize", sink);
+            hooked += hookFloat(xposed, cls, "getFixedDimension", sink);
+            hookResourcesDimens(xposed, sink);
+            sink.log(Log.INFO, TAG, "CcGridTuner installed, hooked=" + hooked
+                    + " spacing=" + GRID_SPACING_DP + "dp"
+                    + (PASSTHROUGH ? " [passthrough]" : ""));
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "CcGridTuner install skip: " + t);
+        }
+    }
+
+    /**
+     * 拦截 Resources 的 dimen 读取，用于布局 XML 里直接写 @dimen 的部件。
+     *
+     * QsUtils.getFixedDimensionPixelSize 只覆盖代码里主动调用的情况；
+     * 二级菜单滑条在布局里直接写
+     *   layout_width="@dimen/vivo_qs_brightness_detail_seekbar_width"
+     * 由 LayoutInflater 解析，走的正是 Resources.getDimensionPixelSize，
+     * 所以必须在这一层拦。
+     *
+     * 安全措施：只处理登记过的 id，其余原样放行；异常一律吞掉不影响系统。
+     */
+    private static void hookResourcesDimens(final XposedInterface xposed,
+                                            final CcBigCardCorner.LogSink sink) {
+        if (!ENABLE_DETAIL_SLIDER) return;
+        try {
+            Class<?> res = android.content.res.Resources.class;
+            final Method m = res.getDeclaredMethod("getDimensionPixelSize", int.class);
+            m.setAccessible(true);
+            xposed.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object base = chain.proceed();
+                    try {
+                        Object arg = chain.getArg(0);
+                        if (!(arg instanceof Integer)) return base;
+                        int id = (Integer) arg;
+                        int orig = (base instanceof Integer) ? (Integer) base : 0;
+                        int want = tunedPx(id, orig);
+                        if (want != orig) return want;
+                    } catch (Throwable t) {
+                        Safety.fail("resources-dimen", t);
+                    }
+                    return base;
+                }
+            });
+            sink.log(Log.INFO, TAG, "Resources.getDimensionPixelSize hooked (detail slider)");
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "Resources dimen hook skip: " + t);
+        }
+    }
+
+    private static int hookInt(final XposedInterface xposed, final Class<?> cls,
+                               final String name, final CcBigCardCorner.LogSink sink) {
+        try {
+            final Method m = cls.getDeclaredMethod(name, int.class);
+            m.setAccessible(true);
+            xposed.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object r = chain.proceed();
+                    try {
+                        if (!(r instanceof Integer)) return r;
+                        Object a0 = chain.getArg(0);
+                        if (!(a0 instanceof Integer)) return r;
+                        int resId = (Integer) a0;
+                        int orig = (Integer) r;
+                        int out = PASSTHROUGH ? orig : tunedPx(resId, orig);
+                        logOnce(sink, name, resId, orig, out);
+                        return (out != orig) ? (Object) out : r;
+                    } catch (Throwable t) {
+                        Safety.fail("grid-tune-int", t);
+                    }
+                    return r;
+                }
+            });
+            return 1;
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "hook " + name + " skip: " + t);
+            return 0;
+        }
+    }
+
+    private static int hookFloat(final XposedInterface xposed, final Class<?> cls,
+                                 final String name, final CcBigCardCorner.LogSink sink) {
+        try {
+            final Method m = cls.getDeclaredMethod(name, int.class);
+            m.setAccessible(true);
+            xposed.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object r = chain.proceed();
+                    try {
+                        if (!(r instanceof Float)) return r;
+                        Object a0 = chain.getArg(0);
+                        if (!(a0 instanceof Integer)) return r;
+                        if (PASSTHROUGH) return r;
+                        int resId = (Integer) a0;
+                        float orig = (Float) r;
+                        int origPx = Math.round(orig);
+                        int outPx = tunedPx(resId, origPx);
+                        if (outPx == origPx) return r;
+                        logOnce(sink, name, resId, origPx, outPx);
+                        return (Object) ((float) outPx);
+                    } catch (Throwable t) {
+                        Safety.fail("grid-tune-float", t);
+                    }
+                    return r;
+                }
+            });
+            return 1;
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "hook " + name + " skip: " + t);
+            return 0;
+        }
+    }
+
+    private static void logOnce(CcBigCardCorner.LogSink sink, String method,
+                                int resId, int orig, int out) {
+        String name = nameOf(resId);
+        if (name == null || logCount >= LOG_LIMIT) return;
+        logCount++;
+        sink.log(Log.INFO, TAG, method + " " + name + " " + orig + "px -> " + out + "px"
+                + " caller=" + callerOf());
+    }
+
+    private static String callerOf() {
+        for (StackTraceElement e : Thread.currentThread().getStackTrace()) {
+            String c = e.getClassName();
+            if (c.contains("CcGridTuner")) continue;
+            if (c.startsWith("java.") || c.startsWith("io.github.libxposed")) continue;
+            if (c.startsWith("de.robv")) continue;
+            return c.substring(c.lastIndexOf('.') + 1) + "." + e.getMethodName();
+        }
+        return "?";
+    }
+
+    private static String nameOf(int resId) {
+        switch (resId) {
+            case RES_GRID_H_SPACING: return "grid_h_spacing";
+            case RES_GRID_V_SPACING: return "grid_v_spacing";
+            case RES_GRID_INSET_BOTTOM: return "grid_inset_bottom";
+            case RES_GRID_INSET_H: return "grid_inset_h";
+            case RES_GRID_INSET_TOP: return "grid_inset_top";
+            case RES_SEEKBAR_ICON_MARGIN: return "seekbar_icon_margin";
+            case RES_TILE_2X1_W: return "tile_2x1_width";
+            case RES_TILE_2X1_H: return "tile_2x1_height";
+            case RES_TILE_1X1_W: return "tile_1x1_width";
+            case RES_TILE_1X1_H: return "tile_1x1_height";
+            case RES_TILE_2X2_W: return "tile_2x2_width";
+            case RES_TILE_2X2_H: return "tile_2x2_height";
+            case RES_TILE_1X2_W: return "tile_1x2_width";
+            case RES_TILE_1X2_H: return "tile_1x2_height";
+            case RES_DETAIL_SB_W: return "detail_sb_width";
+            case RES_DETAIL_SB_H: return "detail_sb_height";
+            case RES_DETAIL_CW: return "detail_combine_width";
+            case RES_DETAIL_CH: return "detail_combine_height";
+            case RES_TILE_4X1_W: return "tile_4x1_width";
+            case RES_TILE_4X1_H: return "tile_4x1_height";
+            case RES_CG_ITEM_W: return "connect_item_width";
+            case RES_CG_ITEM_H: return "connect_item_height";
+            case RES_CG_DESC_ICON_W: return "connect_desc_icon_w";
+            case RES_CG_DESC_ICON_MT: return "connect_desc_icon_mt";
+            case RES_CG_DESC_TEXT_MT: return "connect_desc_text_mt";
+            case RES_CG_DESC_TEXT_MAXW: return "connect_desc_text_maxw";
+            default: return null;
+        }
+    }
+
+    /** 由原生像素值反推 density，再换算成目标 dp。 */
+    private static int scaleTo(int origPx, float nativeDp, float targetDp) {
+        float density = origPx / nativeDp;
+        if (density < 0.5f || density > 8f) return origPx;
+        return Math.round(targetDp * density);
+    }
+
+    private static int tunedPx(int resId, int origPx) {
+        float density;
+        // ── 部件尺寸（TileSizeEnum 资源）──────────────────────────────
+        // 原生值见 vivo 的尺寸公式 width(n) = n*56 + (n-1)*20：
+        //   1x1/2x1 宽 56，2x1 高 132，1x2 宽 132 高 56，2x2 132x132
+        if (resId == RES_TILE_2X1_W) {
+            if (!ENABLE_TILE_2X1) return origPx;
+            return scaleTo(origPx, 56f, TILE_2X1_W_DP);
+        }
+        if (resId == RES_TILE_2X1_H) {
+            if (!ENABLE_TILE_2X1) return origPx;
+            return scaleTo(origPx, 132f, TILE_2X1_H_DP);
+        }
+        if (resId == RES_TILE_1X1_W) {
+            if (!ENABLE_TILE_1X1) return origPx;
+            return scaleTo(origPx, 56f, TILE_1X1_W_DP);
+        }
+        if (resId == RES_TILE_1X1_H) {
+            if (!ENABLE_TILE_1X1) return origPx;
+            return scaleTo(origPx, 74f, TILE_1X1_H_DP);
+        }
+        if (resId == RES_TILE_2X2_W) {
+            if (!ENABLE_TILE_2X2) return origPx;
+            return scaleTo(origPx, 132f, TILE_2X2_W_DP);
+        }
+        if (resId == RES_TILE_2X2_H) {
+            if (!ENABLE_TILE_2X2) return origPx;
+            return scaleTo(origPx, 132f, TILE_2X2_H_DP);
+        }
+        if (resId == RES_TILE_1X2_W) {
+            if (!ENABLE_TILE_1X2) return origPx;
+            return scaleTo(origPx, 132f, TILE_1X2_W_DP);
+        }
+        if (resId == RES_TILE_1X2_H) {
+            if (!ENABLE_TILE_1X2) return origPx;
+            return scaleTo(origPx, 56f, TILE_1X2_H_DP);
+        }
+        // 二级菜单滑条（长按滑条弹出的详情面板）
+        // 原生 110dp 宽 x 300dp 高（竖向大滑条）
+        // 主界面滑条已是 62.3dp 宽，这里也用同一宽度基准
+        if (resId == RES_DETAIL_SB_W) {
+            if (!ENABLE_DETAIL_SLIDER) return origPx;
+            return scaleTo(origPx, 110f, DETAIL_SB_W_DP);
+        }
+        if (resId == RES_DETAIL_SB_H) {
+            if (!ENABLE_DETAIL_SLIDER) return origPx;
+            return scaleTo(origPx, 300f, DETAIL_SB_H_DP);
+        }
+        if (resId == RES_DETAIL_CW) {
+            if (!ENABLE_DETAIL_SLIDER) return origPx;
+            return scaleTo(origPx, 300f, DETAIL_SB_W_DP);
+        }
+        if (resId == RES_DETAIL_CH) {
+            if (!ENABLE_DETAIL_SLIDER) return origPx;
+            return scaleTo(origPx, 100f, DETAIL_C_H_DP);
+        }
+        if (resId == RES_TILE_4X1_W) {
+            if (!ENABLE_TILE_4X1) return origPx;
+            return scaleTo(origPx, 284f, TILE_4X1_W_DP);
+        }
+        if (resId == RES_TILE_4X1_H) {
+            if (!ENABLE_TILE_4X1) return origPx;
+            return scaleTo(origPx, 56f, TILE_4X1_H_DP);
+        }
+        if (resId == RES_CG_ITEM_W) {
+            if (!ENABLE_CG_ITEM) return origPx;
+            return scaleTo(origPx, 46f, CG_ITEM_W_DP);
+        }
+        if (resId == RES_CG_ITEM_H) {
+            if (!ENABLE_CG_ITEM) return origPx;
+            return scaleTo(origPx, 46f, CG_ITEM_H_DP);
+        }
+        if (resId == RES_CG_DESC_ICON_W) {
+            if (!ENABLE_CG_ITEM) return origPx;
+            return scaleTo(origPx, 26f, CG_DESC_ICON_W_DP);
+        }
+        if (resId == RES_CG_DESC_ICON_MT) {
+            if (!ENABLE_CG_ITEM) return origPx;
+            return scaleTo(origPx, 6f, CG_DESC_ICON_MT_DP);
+        }
+        if (resId == RES_CG_DESC_TEXT_MT) {
+            if (!ENABLE_CG_ITEM) return origPx;
+            return scaleTo(origPx, 29f, CG_DESC_TEXT_MT_DP);
+        }
+        if (resId == RES_CG_DESC_TEXT_MAXW) {
+            if (!ENABLE_CG_ITEM) return origPx;
+            return scaleTo(origPx, 34f, CG_DESC_TEXT_MAXW_DP);
+        }
+        if (resId == RES_GRID_V_SPACING) {
+            density = origPx / 6f;          // 原生 6dp
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(GRID_SPACING_DP * density);
+        }
+        if (resId == RES_GRID_H_SPACING) {
+            density = origPx / 20f;         // 原生 20dp
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(GRID_H_SPACING_DP * density);
+        }
+        if (resId == RES_GRID_INSET_TOP) {
+            density = origPx / 22f;         // 原生 22dp
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(GRID_INSET_TOP_DP * density);
+        }
+        if (resId == RES_GRID_INSET_BOTTOM) {
+            density = origPx / 11f;         // 原生 11dp
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(GRID_INSET_BOTTOM_DP * density);
+        }
+        if (resId == RES_SEEKBAR_ICON_MARGIN) {
+            // 滑条由 132dp 放大到 150dp，图标 margin 需同比放大，否则图标贴底
+            density = origPx / 11.4f;   // 原生 11.4dp
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(SEEKBAR_ICON_MARGIN_DP * density);
+        }
+        if (resId == RES_GRID_INSET_H) {
+            density = origPx / -6f;         // 原生 -6dp
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(GRID_INSET_H_DP * density);
+        }
+        return origPx;
+    }
+}

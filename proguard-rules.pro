@@ -4,17 +4,17 @@
 
 # ---- Xposed 模块入口：LSPosed 通过 META-INF/xposed/java_init.list 里的
 #      全限定名反射加载，绝不能重命名或裁剪 ----
--keep class com.vivo.batteryhollow.BatteryHollowModule { *; }
--keep class com.vivo.batteryhollow.BootReceiver { *; }
--keep class com.vivo.batteryhollow.RepairActivity { *; }
--keep class com.vivo.batteryhollow.SettingsActivity { *; }
+-keep class com.android.originchanger.BatteryHollowModule { *; }
+-keep class com.android.originchanger.BootReceiver { *; }
+-keep class com.android.originchanger.RepairActivity { *; }
+-keep class com.android.originchanger.SettingsActivity { *; }
 
 # ---- libxposed 框架 API：运行时由 LSPosed 提供，编译期 compileOnly ----
 -keep class io.github.libxposed.** { *; }
 -dontwarn io.github.libxposed.**
 
 # ---- 模块内部类全部保留方法签名（大量反射调用 vivo 插件类）----
--keepclassmembers class com.vivo.batteryhollow.** {
+-keepclassmembers class com.android.originchanger.** {
     *;
 }
 

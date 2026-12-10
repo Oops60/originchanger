@@ -52,7 +52,7 @@ if ($out -notmatch "Success") {
 }
 
 Write-Host "=== verify ==="
-$ver = (adb -s $s shell "dumpsys package com.vivo.batteryhollow | grep -E 'versionName|versionCode|lastUpdateTime'" 2>&1 | Out-String).Trim()
+$ver = (adb -s $s shell "dumpsys package com.android.originchanger | grep -E 'versionName|versionCode|lastUpdateTime'" 2>&1 | Out-String).Trim()
 Write-Host $ver
 
 Write-Host "SUCCESS"

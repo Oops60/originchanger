@@ -116,11 +116,11 @@ Write-Host "=== 2) install -r ==="
 if ($LASTEXITCODE -ne 0) { throw "install 失败" }
 
 Write-Host "=== 3) 同步 LSPosed DB apk_path ==="
-$pathLine = adb -s $s shell "pm path com.vivo.batteryhollow" | Select-Object -First 1
+$pathLine = adb -s $s shell "pm path com.android.originchanger" | Select-Object -First 1
 if ($pathLine -match 'package:(.+)') {
     $newPath = $matches[1].Trim()
     Write-Host "  新安装路径: $newPath"
-    $sql = "UPDATE modules SET apk_path='$newPath' WHERE module_pkg_name='com.vivo.batteryhollow';"
+    $sql = "UPDATE modules SET apk_path='$newPath' WHERE module_pkg_name='com.android.originchanger';"
     $sql | Set-Content -Path "$env:TEMP\oc_sync_path.sql" -Encoding UTF8
     adb -s $s push "$env:TEMP\oc_sync_path.sql" /data/local/tmp/oc_sync_path.sql 2>&1 | Out-Null
     Invoke-Root "sqlite3 $DB < /data/local/tmp/oc_sync_path.sql"

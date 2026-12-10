@@ -9,10 +9,10 @@
 
 # ---- Xposed 入口：LSPosed 按 META-INF/xposed/java_init.list 里的
 #      全限定名反射加载，类名和方法名都不能变 ----
--keep class com.vivo.batteryhollow.BatteryHollowModule { *; }
--keep class com.vivo.batteryhollow.BootReceiver { *; }
--keep class com.vivo.batteryhollow.RepairActivity { *; }
--keep class com.vivo.batteryhollow.SettingsActivity { *; }
+-keep class com.android.originchanger.BatteryHollowModule { *; }
+-keep class com.android.originchanger.BootReceiver { *; }
+-keep class com.android.originchanger.RepairActivity { *; }
+-keep class com.android.originchanger.SettingsActivity { *; }
 
 # ---- libxposed 框架 API：运行时由 LSPosed 提供（compileOnly），
 #      模块实现其接口，方法名必须保持 ----
@@ -21,7 +21,7 @@
 
 # ---- 模块本体：大量反射调用 vivo 插件类，保签名不保名字 ----
 #      （R8 仍可裁剪未使用的类、内联、去重）
--keepclassmembers class com.vivo.batteryhollow.** {
+-keepclassmembers class com.android.originchanger.** {
     *;
 }
 

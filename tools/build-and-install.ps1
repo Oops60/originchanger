@@ -38,13 +38,27 @@ $KS   = "D:\rom\tmp\apkbuild\key.jks"
 $GRADLE_HOME = "D:\.gradle"
 # Gradle 发行版路径会随 wrapper 更新而变（配 Gradle 版本号 + 哈希目录名）。
 # 不要写死：先按已知路径找，找不到就扫 dists 目录取最新的 gradle.bat。
-$GRADLE = "D:\.gradle\wrapper\dists\gradle-9.5.1-bin\iq79hdu3mqx29lgffhp8bfmx\gradle-9.5.1\bin\gradle.bat"
-if (-not (Test-Path $GRADLE)) {
-    $cand = Get-ChildItem -Path "$GRADLE_HOME\wrapper\dists" -Recurse -Filter "gradle.bat" -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -match '\\bin\\gradle\.bat$' } |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $cand) { throw "找不到 gradle.bat，请检查 $GRADLE_HOME\wrapper\dists" }
-    $GRADLE = $cand.FullName
+# ⚠ AGP 9.4.1 要求 Gradle >= 9.6.0，用 9.5.1 会直接失败：
+#     Minimum supported Gradle version is 9.6.0. Current version is 9.5.1.
+# 之前这里写死了 9.5.1 的完整路径，而该目录仍然存在 → Test-Path 通过
+# → 永远不会去扫 9.7.1 → 构建必然失败。改为按版本号挑 >= 9.6.0 的最高版。
+$MIN_GRADLE = [version]"9.6.0"
+$GRADLE = $null
+$cands = Get-ChildItem -Path "$GRADLE_HOME\wrapper\dists" -Recurse -Filter "gradle.bat" -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match '\\bin\\gradle\.bat$' -and $_.FullName -match 'gradle-(\d+\.\d+(?:\.\d+)?)-bin' } |
+    ForEach-Object {
+        $v = $null
+        if ($_.FullName -match 'gradle-(\d+\.\d+(?:\.\d+)?)-bin') {
+            try { $v = [version]$Matches[1] } catch { $v = $null }
+        }
+        if ($v) { [PSCustomObject]@{ Path = $_.FullName; Version = $v } }
+    } | Sort-Object Version -Descending
+$ok = $cands | Where-Object { $_.Version -ge $MIN_GRADLE } | Select-Object -First 1
+if ($ok) {
+    $GRADLE = $ok.Path
+} else {
+    $have = ($cands | ForEach-Object { $_.Version.ToString() }) -join ", "
+    throw "找不到 >= $MIN_GRADLE 的 Gradle（AGP 9.4.1 强制要求）。现有: $have"
 }
 Write-Host "gradle: $GRADLE"
 
@@ -56,6 +70,16 @@ $outApk = Join-Path $ROOT "out\OriginChanger.apk"
 if (-not $SkipBuild) {
     Write-Host "=== 1) gradle assembleRelease ==="
     $env:GRADLE_USER_HOME = $GRADLE_HOME
+    # ⚠ 必须禁用 native services。
+    #   Gradle 9.x 启动时要加载 native-platform.dll，在当前机器（含 DSH 沙箱
+    #   与普通 shell）上会失败：
+    #       Could not initialize native services.
+    #       > Failed to load native library 'native-platform.dll' for Windows 11 amd64.
+    #   注意这**不是**版本问题 —— 9.5.1 和 9.7.1 都同样失败。
+    #   加这个属性后 `gradle --version` 与 assembleRelease 均正常。
+    $env:GRADLE_OPTS = "-Dorg.gradle.native=false"
+    # ⚠ 另外 D:\.gradle\daemon\<ver>\registry.bin.lock 需要可写权限；
+    #   若运行在 workspace-write 沙箱下会报「拒绝访问」，需 full-access。
     Push-Location $ROOT
     & $GRADLE :app:assembleRelease --console=plain 2>&1 |
         Select-String -Pattern "FAILURE|BUILD|^e: " | ForEach-Object { $_.Line }

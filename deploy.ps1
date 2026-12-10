@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $ROOT = "D:\rom\lspbuild2"
 $ADB  = "D:\Android_SDK\platform-tools\adb.exe"
 $APK  = "$ROOT\out\BatteryHollow.apk"
-$PKG  = "com.vivo.batteryhollow"
+$PKG  = "com.android.originchanger"
 
 function Invoke-Adb {
     param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args)
