@@ -613,6 +613,30 @@ final class MiniHub {
         }
     }
 
+    /**
+     * 磁贴 id → drawable 资源 id（直接引用，保证不被资源压缩删掉）。
+     *
+     * 与 {@link #tileIconRes} 一一对应；新增图标时两处同步。
+     */
+    static int tileDrawableId(int tileId, boolean on) {
+        switch (tileId) {
+            case 0:  return R.drawable.ic_airplane;
+            case 1:  return R.drawable.ic_wifi;
+            // ══════════════════════════════════════════════════════
+            // 2026-12-10 用户要求：**蓝牙用系统原生图标，模块不自绘**
+            // ══════════════════════════════════════════════════════
+            //  返回 0 → IconView 会走「拿系统原生 drawable」的分支。
+            //  实现在 nativeBluetoothIcon()（下面）。
+            // ══════════════════════════════════════════════════════
+            case 2:  return 0;
+            case 3:  return R.drawable.ic_signal;
+            case 4:  return on ? R.drawable.ic_hotspot_on : R.drawable.ic_hotspot_off;
+            case 5:  return R.drawable.ic_location;
+            case 14: return R.drawable.ic_interconnect;
+            default: return 0;
+        }
+    }
+
     static String tileName(int id) {
         return (id >= 0 && id < TILE_NAMES.length) ? TILE_NAMES[id] : "?";
     }
@@ -1885,8 +1909,15 @@ final class MiniHub {
                 CcGroupExpand.debugMarkStatic("res-ctx-null-" + sf);
                 return iv;
             }
-            int resId = mctx.getResources().getIdentifier(
-                    sf, "drawable", "com.android.originchanger");
+            // ══════════════════════════════════════════════════════
+            // 2026-12-10：改为直接按 tileId 取 R.drawable.*
+            // ══════════════════════════════════════════════════════
+            //  原来用 getIdentifier(sf, "drawable", PKG) 按名字查，
+            //  isShrinkResources=true 时静态分析看不到引用，
+            //  ic_bluetooth 就曾被删掉（实测 res-notfound-ic_bluetooth）。
+            //  改成 R.drawable 后编译器登记引用，压缩器不会删。
+            // ══════════════════════════════════════════════════════
+            int resId = tileDrawableId(sOrder[slot], sEnabled[slot]);
             if (resId != 0) {
                 android.graphics.drawable.Drawable d =
                         mctx.getResources().getDrawable(resId, mctx.getTheme());
@@ -1906,6 +1937,12 @@ final class MiniHub {
                     } catch (Throwable ignored) {
                     }
                     iv.nativeIcon = d;
+                    // 诊断：记录拿到的 drawable 类型和 intrinsic 尺寸，
+                    // 便于排查「大圆图标为空/被裁切」
+                    android.graphics.drawable.Drawable dd = d;
+                    CcGroupExpand.debugMarkStatic("res-info-" + sf + "-"
+                            + dd.getClass().getSimpleName() + "-"
+                            + dd.getIntrinsicWidth() + "x" + dd.getIntrinsicHeight());
                     CcGroupExpand.debugMarkStatic("res-ok-" + sf);
                 } else {
                     CcGroupExpand.debugMarkStatic("res-null-" + sf);
@@ -1977,6 +2014,54 @@ final class MiniHub {
         boolean isOn;
         /** 原生图标（抓到就优先画它，否则回退自绘）。 */
         android.graphics.drawable.Drawable nativeIcon;
+
+        /**
+         * 蓝牙专用：从 SystemUI 资源里取到的系统原生蓝牙图标。
+         *
+         * 2026-12-10 用户要求「蓝牙回归系统图标，不要动他」。
+         * 模块不再自绘蓝牙，改为运行时向 SystemUI 的 Resources 要。
+         */
+        android.graphics.drawable.Drawable systemIcon;
+        boolean systemIconTried;
+
+        /**
+         * 从 SystemUI 的资源里找蓝牙图标。
+         *
+         * 依次尝试若干常见资源名；找到就用 mutate() 拿到独立副本，
+         * 避免和 SystemUI 共用同一个实例被它改 tint。
+         */
+        private android.graphics.drawable.Drawable requestSystemBluetoothIcon() {
+            String[] names = {
+                    "ic_qs_bluetooth_on", "ic_qs_bluetooth",
+                    "ic_bluetooth_on", "ic_bluetooth",
+                    "quick_settings_bluetooth", "vivo_ic_qs_bluetooth",
+            };
+            try {
+                android.content.res.Resources res = getResources();
+                for (String n : names) {
+                    int id = res.getIdentifier(n, "drawable", "com.android.systemui");
+                    if (id == 0) {
+                        id = res.getIdentifier(n, "drawable",
+                                "com.vivo.systemuiplugin");
+                    }
+                    if (id == 0) continue;
+                    android.graphics.drawable.Drawable d = res.getDrawable(id, null);
+                    if (d != null) {
+                        try {
+                            d = d.mutate();
+                            d.setTintList(null);
+                        } catch (Throwable ignored) {
+                        }
+                        CcGroupExpand.debugMarkStatic("bt-sys-icon-" + n);
+                        return d;
+                    }
+                }
+                CcGroupExpand.debugMarkStatic("bt-sys-icon-none");
+            } catch (Throwable t) {
+                CcGroupExpand.debugMarkStatic("bt-sys-icon-err");
+            }
+            return null;
+        }
         private final android.graphics.Paint p =
                 new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
 
@@ -1994,21 +2079,38 @@ final class MiniHub {
             if (w <= 0 || h <= 0) return;
 
             // ══════════════════════════════════════════════════════
+            // 蓝牙：用**系统 SystemUI 自己的蓝牙图标**（用户要求）
+            // ══════════════════════════════════════════════════════
+            //  2026-12-10：用户要求「蓝牙回归系统图标，不要动他」。
+            //  模块不再自绘蓝牙（剪掉了手绘路径），改为运行时从
+            //  SystemUI 的资源里取那个图标。
+            //  requestSystemBluetoothIcon() 见下方。
+            if (tileId == 2 && systemIcon == null && !systemIconTried) {
+                systemIconTried = true;
+                systemIcon = requestSystemBluetoothIcon();
+            }
+            android.graphics.drawable.Drawable icon = systemIcon != null
+                    ? systemIcon : nativeIcon;
+
+            // ══════════════════════════════════════════════════════
             // 优先画**原生图标**（用户要求：图标采用系统原生的）
             // ══════════════════════════════════════════════════════
-            if (nativeIcon != null) {
+            if (icon != null) {
                 // 圆底（开启时彩色）
                 p.setStyle(android.graphics.Paint.Style.FILL);
                 p.setColor(isOn ? tileAccent(tileId) : 0x38FFFFFF);
                 canvas.drawCircle(w / 2f, h / 2f, w / 2f, p);
 
-                // 原生 drawable 居中，缩到 55% 圆内
-                float sz = w * 0.55f;
+                // 原生 drawable 居中。
+                // 2026-12-10：0.55 → 0.72。用户反馈「图标太小」。
+                //   圆底直径 = w，图标 0.55w 只有半径的一半多一点，
+                //   视觉上缩在圆里很空。0.72w 与 iOS 观感一致。
+                float sz = w * 0.72f;
                 int left = Math.round((w - sz) / 2f);
                 int top = Math.round((h - sz) / 2f);
-                nativeIcon.setBounds(left, top, left + Math.round(sz), top + Math.round(sz));
+                icon.setBounds(left, top, left + Math.round(sz), top + Math.round(sz));
                 int save = canvas.save();
-                nativeIcon.draw(canvas);
+                icon.draw(canvas);
                 canvas.restoreToCount(save);
                 return;
             }

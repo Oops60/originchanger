@@ -373,6 +373,13 @@ public class BatteryHollowModule extends XposedModule {
     private void installGrid4(XposedModule module, ClassLoader pluginCl,
                               final QsNetworkCardStyler.LogSink sink) {
         try {
+            // ══════════════════════════════════════════════════════════
+            // 2026-12-10 排查用：暂时停用 Grid4（二分定位）
+            // ══════════════════════════════════════════════════════════
+            //  模块开着时连接区主题 PNG 图标被弄坏，关掉模块就正常。
+            //  Grid4 是改图标相关内容最多的类，先单独关它。
+            // ══════════════════════════════════════════════════════════
+            // 2026-12-10：Grid4 拆分后恢复安装（只保留蓝牙添加）
             Grid4.install(module, pluginCl, new Grid4.Log() {
                 @Override
                 public void i(String tag, String msg) {
@@ -384,7 +391,7 @@ public class BatteryHollowModule extends XposedModule {
                     sink.log(Log.WARN, tag, msg);
                 }
             });
-            log(Log.INFO, TAG, "Grid4 installed");
+            log(Log.INFO, TAG, "Grid4 installed (split mode)");
         } catch (Throwable t) {
             log(Log.WARN, TAG, "Grid4 install failed: " + t);
         }

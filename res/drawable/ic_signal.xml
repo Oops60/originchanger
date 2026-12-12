@@ -1,24 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- traced from user bitmap, 1039x704, 4 outer 0 hole -->
+<!--
+  高精度矢量重绘：移动数据（信号）图标
+  ══════════════════════════════════════════════════════════════
+  来源：主题包原生图标（模块关闭时截图提取，150x150 像素）
+  几何实测（150x150 坐标）：
+      4 根柱，x 区间
+        [20,37]  [48,66]  [77,95]  [106,123]
+      柱宽 17~19，间距 11，底部 y≈70
+      顶端 y：53 / 37 / 21 / 5（依次升高）
+  换算到 24x24 viewport：÷6.25
+  ══════════════════════════════════════════════════════════════
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="23dp"
-    android:height="23dp"
+    android:width="24dp"
+    android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-        <path
-            android:fillColor="#FFFFFFFF"
-            android:fillType="evenOdd"
-            android:pathData="M0.53,14.45 L0.35,14.59 L0.16,14.82 L0.05,15.07 L0.02,15.33 L0.00,15.35 L0.02,15.42 L0.00,15.51 L0.02,15.56 L0.02,19.25 L0.14,19.60 L0.25,19.76 L0.46,19.95 L0.69,20.06 L0.76,20.06 L0.85,20.11 L3.53,20.11 L3.88,19.99 L4.16,19.76 L4.27,19.60 L4.39,19.32 L4.39,15.16 L4.34,15.00 L4.16,14.68 L3.95,14.49 L3.74,14.38 L3.58,14.33 L0.83,14.33 Z" />
-        <path
-            android:fillColor="#FFFFFFFF"
-            android:fillType="evenOdd"
-            android:pathData="M7.18,11.61 L6.95,11.75 L6.79,11.91 L6.63,12.18 L6.56,12.39 L6.56,19.28 L6.63,19.51 L6.77,19.74 L6.93,19.90 L7.16,20.04 L7.39,20.11 L10.07,20.11 L10.33,20.04 L10.53,19.92 L10.69,19.78 L10.90,19.44 L10.95,19.25 L10.95,12.39 L10.90,12.21 L10.79,11.98 L10.60,11.77 L10.39,11.63 L10.09,11.54 L7.39,11.54 Z" />
-        <path
-            android:fillColor="#FFFFFFFF"
-            android:fillType="evenOdd"
-            android:pathData="M13.79,8.05 L13.54,8.14 L13.24,8.37 L13.05,8.65 L12.96,8.97 L12.98,19.32 L13.10,19.62 L13.37,19.92 L13.79,20.11 L16.65,20.08 L16.98,19.92 L17.19,19.72 L17.37,19.30 L17.37,8.88 L17.19,8.44 L16.91,8.19 L16.56,8.05 Z" />
-        <path
-            android:fillColor="#FFFFFFFF"
-            android:fillType="evenOdd"
-            android:pathData="M20.30,3.87 L20.03,3.98 L19.75,4.24 L19.54,4.72 L19.54,19.25 L19.63,19.58 L19.77,19.78 L20.03,19.99 L20.35,20.11 L23.26,20.08 L23.54,19.97 L23.70,19.83 L23.88,19.58 L23.98,19.30 L23.98,4.68 L23.72,4.17 L23.54,4.01 L23.21,3.87 Z" />
+    <!-- 柱1：最矮 -->
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M3.2,8.5 h2.8 a0.4,0.4 0 0 1 0.4,0.4 v4.5 h-3.6 v-4.5 a0.4,0.4 0 0 1 0.4,-0.4 z" />
+    <!-- 柱2 -->
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M7.7,5.9 h2.9 a0.4,0.4 0 0 1 0.4,0.4 v7.1 h-3.7 v-7.1 a0.4,0.4 0 0 1 0.4,-0.4 z" />
+    <!-- 柱3 -->
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M12.3,3.4 h2.9 a0.4,0.4 0 0 1 0.4,0.4 v9.6 h-3.7 v-9.6 a0.4,0.4 0 0 1 0.4,-0.4 z" />
+    <!-- 柱4：最高 -->
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M17.0,0.8 h2.9 a0.4,0.4 0 0 1 0.4,0.4 v12.2 h-3.7 v-12.2 a0.4,0.4 0 0 1 0.4,-0.4 z" />
 </vector>

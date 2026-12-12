@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  资源保留白名单（2026-12-10）
+
+  ══════════════════════════════════════════════════════════════
+  为什么需要这个文件
+  ══════════════════════════════════════════════════════════════
+  app/build.gradle.kts 里：
+      isMinifyEnabled = true
+      isShrinkResources = true
+
+  资源压缩器只会保留「代码里直接 R.drawable.xxx 引用」的资源。
+  而 CcMiniCluster / MiniHub 是**运行时按名字查表**：
+      res.getIdentifier("ic_airplane", "drawable", "com.android.originchanger")
+  静态分析看不到这种引用 → 资源被当成无用删掉 →
+  查表返回 0 → 回退到 drawGlyph 手绘几何 → 用户看到「乱画的图标」。
+
+  2026-12-10 实测诊断（/sdcard/mini_fail.txt）：
+      resName=ic_airplane      resId=0(MISS)
+      resName=ic_hotspot_off   resId=0(MISS)
+      resName=ic_interconnect  resId=0(MISS)
+      resName=ic_location      resId=0(MISS)
+  —— 四个全 MISS，确认就是这个原因。
+
+  ══════════════════════════════════════════════════════════════
+  维护说明
+  ══════════════════════════════════════════════════════════════
+  CcMiniCluster.iconResName() 里每新增一个资源名，这里也要同步加一条，
+  否则新增的图标同样会被删掉。
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_airplane,
+                @drawable/ic_wifi,
+                @drawable/ic_bluetooth,
+                @drawable/ic_signal,
+                @drawable/ic_hotspot_on,
+                @drawable/ic_hotspot_off,
+                @drawable/ic_hotspot,
+                @drawable/ic_location,
+                @drawable/ic_interconnect" />

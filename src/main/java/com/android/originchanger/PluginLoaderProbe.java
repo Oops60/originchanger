@@ -305,6 +305,19 @@ final class PluginLoaderProbe {
         try {
             XposedInterface api = sXposed;
             if (api != null) {
+                // ══════════════════════════════════════════════════════
+                // 2026-12-10 排查用：暂时停用 Grid4
+                // ══════════════════════════════════════════════════════
+                //  现象：模块开着时，连接区主题 PNG 图标被弄坏
+                //        （WiFi 大圆空白、数据只剩两根竖条、蓝牙变小）；
+                //        关掉模块就正常。
+                //  Grid4 是改图标相关内容最多的类（扣图标、改尺寸、
+                //  改 topContainer 等），先单独关掉它做二分排查。
+                //  确认根因后记得恢复或永久停用。
+                // ══════════════════════════════════════════════════════
+                // 2026-12-10：Grid4 已拆分 —— 只保留蓝牙添加，
+                //   去掉 hideAllText / replaceWifiGlyph / hookWifiGlyphGuard
+                //   / hookUpdateChildTilesPad（这些会改坏主题 PNG）。
                 Grid4.install(api, cl, new Grid4.Log() {
                     @Override
                     public void i(String tag, String msg) {
@@ -316,7 +329,7 @@ final class PluginLoaderProbe {
                         use.log(Log.WARN, tag, msg);
                     }
                 });
-                use.log(Log.INFO, TAG, "Grid4 installed via probe");
+                use.log(Log.INFO, TAG, "Grid4 installed (split mode)");
             } else {
                 use.log(Log.WARN, TAG, "Grid4 skip: no XposedInterface saved");
             }
@@ -476,12 +489,25 @@ final class PluginLoaderProbe {
                         use.log(priority, tag, msg);
                     }
                 });
-                CcConnectTileSize.install(api, cl, new CcBigCardCorner.LogSink() {
-                    @Override
-                    public void log(int priority, String tag, String msg) {
-                        use.log(priority, tag, msg);
-                    }
-                });
+                // ══════════════════════════════════════════════════════
+                // 2026-12-10 停用 CcConnectTileSize
+                // ══════════════════════════════════════════════════════
+                //  用户说明：连接区那几个圆是**主题包的 PNG 素材**。
+                //  这个类把连接卡内部的 4 个磁贴从 46dp 强行拉到 56dp，
+                //  容器一放大，主题 PNG 的绘制区域跟着变，
+                //  而素材本身是按 46dp 设计的 → 圆的边缘被裁、
+                //  图标在圆里显得偏移/缩小。
+                //  实测表现：WiFi 大圆空的、蓝牙只剩小图标、
+                //  数据被压成两根竖条。
+                //
+                //  主题素材不归模块管，**停用**，让主题按自己的尺寸画。
+                // ══════════════════════════════════════════════════════
+                // CcConnectTileSize.install(api, cl, new CcBigCardCorner.LogSink() {
+                //     @Override
+                //     public void log(int priority, String tag, String msg) {
+                //         use.log(priority, tag, msg);
+                //     }
+                // });
                 CcCellPadding.install(api, cl, new CcBigCardCorner.LogSink() {
                     @Override
                     public void log(int priority, String tag, String msg) {
@@ -506,12 +532,24 @@ final class PluginLoaderProbe {
                         use.log(priority, tag, msg);
                     }
                 });
-                CcIconScale.install(api, cl, new CcBigCardCorner.LogSink() {
-                    @Override
-                    public void log(int priority, String tag, String msg) {
-                        use.log(priority, tag, msg);
-                    }
-                });
+                // ══════════════════════════════════════════════════════
+                // 2026-12-10 停用 CcIconScale
+                // ══════════════════════════════════════════════════════
+                //  用户说明：连接区那几个圆是**主题包的 PNG 素材**。
+                //  CcIconScale 把图标容器从原生 0.82 收窄到 iOS 的 0.50，
+                //  等于拿主题素材去凑比例 —— 圆的素材被裁掉一截，
+                //  于是：WiFi 大圆看起来空的、蓝牙只剩一个小图标、
+                //  数据被压成两根竖条。
+                //
+                //  主题素材不归模块管。**停用**，让主题按自己的比例画。
+                //  想恢复 iOS 比例时，先把主题素材设计成留白充足的形状。
+                // ══════════════════════════════════════════════════════
+                // CcIconScale.install(api, cl, new CcBigCardCorner.LogSink() {
+                //     @Override
+                //     public void log(int priority, String tag, String msg) {
+                //         use.log(priority, tag, msg);
+                //     }
+                // });
                 CcTileStyleProbe.install(api, cl, new CcBigCardCorner.LogSink() {
                     @Override
                     public void log(int priority, String tag, String msg) {

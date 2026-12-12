@@ -133,13 +133,39 @@ final class CcMiniCluster extends android.graphics.drawable.Drawable {
             int tileId = MiniHub.miniTileId(i);
             Slot slot = slotForTile(tileId);
             boolean isOn = MiniHub.miniEnabled(i);
+            // ══════════════════════════════════════════════════════════
+            // 2026-12-10 用户要求：**蓝牙回归系统图标，不要动它**
+            // ══════════════════════════════════════════════════════════
+            //  iconResId 返回 0 的含义从「没有资源」改为「这一格不归模块管」：
+            //   · 不画圆底
+            //   · 不画图标
+            //   · 直接 continue，让下面真正的系统原生 View 显示出来
+            //
+            //  ⚠ 注意：环里的 CcGroupExpand.hideCellContent 会把 br_container
+            //    的子 View 全部设成 INVISIBLE，所以「跳过绘制」还不够 ——
+            //    蓝牙那一格必须由 hideCellContent 放行。见那边的白名单。
+            // ══════════════════════════════════════════════════════════
+            if (iconResId(tileId, isOn) == 0) {
+                continue;
+            }
             // 圆底照常画
             circlePaint.setColor(isOn ? onColor(slot) : OFF_BG);
             canvas.drawCircle(cx, cy, r, circlePaint);
             // 图标：**优先用二级菜单同一套矢量资源**，
             //      拿不到才回退到手绘几何（保证绝不出现两套不一致的画法）。
             glyphPaint.setColor(isOn ? GLYPH_ON : GLYPH_OFF);
-            if (!drawVectorGlyph(canvas, tileId, isOn, cx, cy, r)) {
+            boolean okVector = drawVectorGlyph(canvas, tileId, isOn, cx, cy, r);
+            if (!okVector) {
+                // 诊断：记录是哪个 tileId 失败了，以及资源查表结果
+                try {
+                    int rid = iconResId(tileId, isOn);
+                    appendDiag("/sdcard/mini_fail.txt",
+                            "slot=" + slot + " tileId=" + tileId
+                            + " on=" + isOn
+                            + " resId=" + (rid == 0 ? "0(MISS)" : String.valueOf(rid))
+                            + " ctx=" + (sCtxForRes == null ? "null" : "ok") + "\n");
+                } catch (Throwable ignored) {
+                }
                 glyphPaint.setStrokeWidth(Math.max(1.4f, r * 0.22f));
                 drawGlyph(canvas, slot, cx, cy, r * GLYPH_RATIO);
             }
@@ -219,19 +245,50 @@ final class CcMiniCluster extends android.graphics.drawable.Drawable {
     //  修复：**直接复用 res/drawable/ic_*.xml**，
     //        与二级菜单 tileIconRes() 用同一套资源，物理上不可能不一致。
     // ══════════════════════════════════════════════════════════════
+    private static void appendDiag(String path, String content) {
+        try {
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(path, true);
+            fo.write(content.getBytes("UTF-8"));
+            fo.close();
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static android.content.res.Resources sRes;
 
-    /** 与 MiniHub.tileIconRes 完全一致的映射。 */
-    private static String iconResName(int tileId, boolean on) {
+    /**
+     * 磁贴 id → drawable 资源 id。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 2026-12-10 改为**直接引用 R.drawable**，不再 getIdentifier 查名字
+     * ══════════════════════════════════════════════════════════════
+     *  build.gradle.kts 开了 isShrinkResources = true，资源压缩器
+     *  只保留「被 R.xxx 静态引用」的资源。原来这里是：
+     *      res.getIdentifier("ic_airplane", "drawable", PKG)
+     *  静态分析看不到，四个图标全被删，查表返回 0，于是回退手绘几何。
+     *
+     *  实测证据（/sdcard/mini_fail.txt）：
+     *      resName=ic_airplane     resId=0(MISS)
+     *      resName=ic_hotspot_off  resId=0(MISS)
+     *      resName=ic_interconnect resId=0(MISS)
+     *      resName=ic_location     resId=0(MISS)
+     *
+     *  改成 R.drawable.* 后编译器会登记引用，压缩器就不会删了。
+     *  （res/raw/keep.xml 那条路在这个工程里没生效，故改用本方案。）
+     * ══════════════════════════════════════════════════════════════
+     */
+    private static int iconResId(int tileId, boolean on) {
         switch (tileId) {
-            case 0:  return "ic_airplane";
-            case 1:  return "ic_wifi";
-            case 2:  return "ic_bluetooth";
-            case 3:  return "ic_signal";
-            case 4:  return on ? "ic_hotspot_on" : "ic_hotspot_off";
-            case 5:  return "ic_location";
-            case 14: return "ic_interconnect";
-            default: return null;
+            case 0:  return R.drawable.ic_airplane;
+            case 1:  return R.drawable.ic_wifi;
+            // 2026-12-10 用户要求：**蓝牙回归系统图标，不要动它**。
+            //   返回 0 → 调用方回退到系统原生绘制，模块不参与。
+            case 2:  return 0;
+            case 3:  return R.drawable.ic_signal;
+            case 4:  return on ? R.drawable.ic_hotspot_on : R.drawable.ic_hotspot_off;
+            case 5:  return R.drawable.ic_location;
+            case 14: return R.drawable.ic_interconnect;
+            default: return 0;
         }
     }
 
@@ -259,9 +316,7 @@ final class CcMiniCluster extends android.graphics.drawable.Drawable {
             if (ctx == null) return false;
             android.content.res.Resources res = moduleRes(ctx);
             if (res == null) return false;
-            String name = iconResName(tileId, isOn);
-            if (name == null) return false;
-            int id = res.getIdentifier(name, "drawable", "com.android.originchanger");
+            int id = iconResId(tileId, isOn);
             if (id == 0) return false;
             android.graphics.drawable.Drawable d = res.getDrawable(id, null);
             if (d == null) return false;

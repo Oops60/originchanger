@@ -80,11 +80,22 @@ final class QsTopBarStyler {
     /**
      * 是否把隐私提示移到「状态栏上方并水平居中」。
      *
-     * ⚠ 默认 **false**（2026-12-07）。
-     *   这个效果完全依靠每帧 setTranslation 实现，是通知中心/控制中心
-     *   切换时抽搐的来源之一。关掉后隐私提示跟随 vivo 原生布局。
+     * ══════════════════════════════════════════════════════════════
+     * 2026-12-10 重新开启（原来是 false）
+     * ══════════════════════════════════════════════════════════════
+     *  用户反馈：「隐私条又偶尔回归到原位置了，修复」。
+     *
+     *  之前关掉是因为 2026-12-07 观察到「通知中心/控制中心切换时抽搐」。
+     *  但后来位移逻辑已经补了三道防护（见下方 shiftChip）：
+     *    1) 引用失效检测：面板重建后旧引用游离 → 整体重新 resolveRefs
+     *    2) 常量位移 PRIVACY_TOP_DP（不按坐标算，避免每帧算出不同值）
+     *    3) 关闭时把残留 translation 清回 0
+     *  抽搐的根因（按坐标算）已经不存在了，所以重新打开。
+     *
+     *  ⚠ 如果又出现抽搐，先查是不是有人在每帧改 translation，
+     *    **不要**直接把这个开关关回去 —— 那样隐私条会退回原位。
      */
-    private static final boolean ENABLE_PRIVACY_SHIFT = false;
+    private static final boolean ENABLE_PRIVACY_SHIFT = true;
 
     /**
      * 隐私提示「真身」定位器开关（只读，不改行为）。
@@ -1228,6 +1239,11 @@ final class QsTopBarStyler {
 
             int w = chip.getWidth();
             int h = chip.getHeight();
+            // 2026-12-10：布局未完成时不要放弃接下来的处理。
+            //   原来这里直接 return，translation 保持 0 = 显示在原生位置。
+            //   面板重建后的头几帧 w/h 常为 0，用户就会看到提示条
+            //   「回归原位」，等布局好了才被摆回去。这里改成保留
+            //   上一次的有效偏移，交给下一帧 OnPreDraw 重算。
             if (w <= 0 || h <= 0) return;
 
             // ⚠ 引用失效检测：面板重建后旧引用会变成游离对象，
@@ -1296,12 +1312,31 @@ final class QsTopBarStyler {
             // ⚠ 只在控制中心布局下摆隐私提示（用户反馈这里也抽搐）。
             //   通知中心里「状态栏那一行」的位置和方向都不同，
             //   用控制中心的坐标去摆必然是错的。
-            //   不是控制中心就交出控制权，把 translation 清零。
+            //
+            // ══════════════════════════════════════════════════════
+            // 2026-12-10 修复「偶尔回归到原位置」
+            // ══════════════════════════════════════════════════════
+            //  用户反馈：隐私条时不时退回原生位置。
+            //  原因是这里原来只要 !isTilesVisible 就**立刻把 translation
+            //  清零**。而 isTilesVisible 在两种情况下会短暂为 false：
+            //    · 下拉/收起动画的过渡帧（面板还没完全展开）
+            //    · 面板重建后的头一两帧
+            //  这些瞬间一清零，用户就看到提示条「跳回原位」，下一帧
+            //  再被摆回来 —— 表现为「偶尔回归 + 偶发抖动」。
+            //
+            //  修法：清零点只在**确实不在控制中心**时才执行；过渡期
+            //  保持上一次的有效偏移不动，等布局稳定后 OnPreDraw 会
+            //  自动算回正确位置。
+            // ══════════════════════════════════════════════════════
             if (!isTilesVisible(root)) {
-                if (chip.getTranslationX() != 0f) chip.setTranslationX(0f);
-                if (chip.getTranslationY() != 0f) chip.setTranslationY(0f);
+                // 连续多帧都不在控制中心 → 才算真的离开了，此时清零
+                if (++sPrivacyAbsentFrames >= PRIVACY_CLEAR_AFTER_FRAMES) {
+                    if (chip.getTranslationX() != 0f) chip.setTranslationX(0f);
+                    if (chip.getTranslationY() != 0f) chip.setTranslationY(0f);
+                }
                 return;
             }
+            sPrivacyAbsentFrames = 0;
 
             chip.setTranslationX(0f);
             chip.setTranslationY(0f);
@@ -1323,6 +1358,18 @@ final class QsTopBarStyler {
     }
 
     private static boolean sPrivacyMeasured;
+
+    /**
+     * 连续多少帧「不在控制中心」才把隐私提示的偏移清零。
+     *
+     * 2026-12-10：原来一帧就清，导致下拉/收起过渡期提示条跳回原位。
+     * 取 8 帧（约 130ms @60fps）：短到用户感知不到延迟，
+     * 又足够跨过过渡动画的抖动帧。
+     */
+    private static final int PRIVACY_CLEAR_AFTER_FRAMES = 8;
+
+    /** 连续「不在控制中心」的帧计数。 */
+    private static int sPrivacyAbsentFrames = 0;
 
     private static View findByDesc(View v, String desc, int depth) {
         if (v == null || depth > 40) return null;

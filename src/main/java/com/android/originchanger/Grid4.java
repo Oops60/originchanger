@@ -46,8 +46,20 @@ final class Grid4 {
         hookAddChild(api, cl, log);
         hookSpecs(api, cl, log);
         hookLoadTileSpec(api, cl, log);
+        // ══════════════════════════════════════════════════════════════
+        // 2026-12-10 恢复 hookUpdateChildTilesPad
+        // ══════════════════════════════════════════════════════════════
+        //  我之前误以为它会改 padding、影响主题素材，把它停掉了。
+        //  实际测试证明：**蓝牙磁贴就是靠它补进来的**。
+        //      if (records.size() == 3) { 加一个 bluetooth record }
+        //  停掉之后蓝牙格子整个空掉，所以必须恢复。
+        //
+        //  它只往列表里加一个 bluetooth TileRecord，不改任何尺寸/padding。
+        // ══════════════════════════════════════════════════════════════
         hookUpdateChildTilesPad(api, cl, log);
-        hookWifiGlyphGuard(api, log);
+        // 2026-12-10：hookWifiGlyphGuard 把图标强制换成自绘扇形，
+        //   是弄坏主题 PNG 的元凶之一。保持停用。
+        // hookWifiGlyphGuard(api, log);
     }
 
     /**
@@ -776,51 +788,29 @@ final class Grid4 {
                     Object idx = chain.getArg(1);
                     Object tileView = getField(rec, "tileView");
                     if (tileView instanceof View) {
-                        hideAllText((View) tileView, 0);
-
                         // ══════════════════════════════════════════════════
-                        // 2026-12-10 停用 WiFi 图标矢量化
+                        // 2026-12-10 拆分 Grid4：只保留蓝牙添加，停掉改图标/文字
                         // ══════════════════════════════════════════════════
-                        //  用户反馈：「概览区那四个小图标是错的」。
-                        //  根因：replaceWifiGlyph 在 tileView 里按
-                        //  **面积最大的 ImageView** 取代替对象，而那四个
-                        //  小图标（热点/飞行/定位/数据）所在容器里如果有
-                        //  更大的 ImageView 就会被误登记进 WIFI_ICONS，
-                        //  之后每次 setImageDrawable 都被换成
-                        //  WifiGlyphDrawable —— 屏幕上就成了乱图标。
+                        //  用户说明：连接区的圆是**主题包 PNG 素材**，
+                        //  模块开着时被改坏（WiFi 圆空、数据只剩两根竖条），
+                        //  关掉模块就正常。
                         //
-                        //  这个矢量化只是「让 WiFi 图标边缘更清晰」的
-                        //  视觉优化，代价是可能污染其它图标。
-                        //  权衡后：**默认关闭**，宁可用系统原图标，
-                        //  也不能出现错图标。
-                        //  想恢复把下面常量改 true（并先修好选中逻辑）。
+                        //  这里原来做两件事，都改主题：
+                        //    1) hideAllText —— 把磁贴上的标题文字隐藏
+                        //       （关模块时 WiFi 旁有「沙福林」，开着就没了）
+                        //    2) replaceWifiGlyph —— 按「面积最大的 ImageView」
+                        //       找图标替换成自绘的 WifiGlyphDrawable，
+                        //       经常选错对象，把主题图标换掉/弄残。
+                        //
+                        //  两件都停掉。addChildTileView 的 hook 本身保留，
+                        //  因为「把蓝牙塞进连接区」依赖它。
                         // ══════════════════════════════════════════════════
-                        if (ENABLE_WIFI_GLYPH && idx instanceof Integer
-                                && ((Integer) idx) == 0) {
-                            final View wifiTile = (View) tileView;
-                            // 系统会在后续刷新中重新设置图标，
-                            // 所以挂一个布局监听，每次布局完都检查并替换
-                            wifiTile.addOnLayoutChangeListener(
-                                    new View.OnLayoutChangeListener() {
-                                        private boolean done;
-
-                                        @Override
-                                        public void onLayoutChange(View v, int l, int t, int r, int b,
-                                                                   int ol, int ot, int or_, int ob) {
-                                            if (v.getWidth() <= 0) return;
-                                            // 只在尺寸变化或首次时处理，避免死循环
-                                            if (done && l == ol && t == ot && r == or_ && b == ob) return;
-                                            done = true;
-                                            replaceWifiGlyph(wifiTile, log);
-                                        }
-                                    });
-                            wifiTile.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    replaceWifiGlyph(wifiTile, log);
-                                }
-                            });
-                        }
+                        // hideAllText((View) tileView, 0);
+                        //
+                        // if (ENABLE_WIFI_GLYPH && idx instanceof Integer
+                        //         && ((Integer) idx) == 0) {
+                        //     ... replaceWifiGlyph 相关 ...
+                        // }
                     }
                 } catch (Throwable t) {
                     log.w(TAG, "hide text failed: " + t);
@@ -991,7 +981,26 @@ final class Grid4 {
      *   2) 同时改它的父容器（clipContainer）尺寸
      *   3) 强制 requestLayout
      */
+    /**
+     * 让右下格图标的尺寸对齐左上 WiFi 图标。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 2026-12-10 停用（改成一个什么都不做的开关）
+     * ══════════════════════════════════════════════════════════════
+     *  用户明确说明：连接区的圆是**主题包的 PNG 素材**。
+     *  这个方法会把图标及其父容器、祖父容器的尺寸强行改成
+     *  「左上 WiFi 图标当前的宽高」，等于覆盖主题自己的绘制尺寸：
+     *    · 主题圆被裁掉一截 → WiFi 大圆看起来是空的
+     *    · 蓝牙图标被缩小 → 圆里只剩一个小蓝牙
+     *    · 数据图标被压成两根竖条
+     *
+     *  **主题素材不归模块管，模块不要去改它的尺寸。**
+     *  保留方法体（调用方还在），但直接返回。
+     */
+    private static final boolean ENABLE_MATCH_ICON_SIZE = false;
+
     private static void matchIconSize(View topTileView, View extraTileView, Log log) {
+        if (!ENABLE_MATCH_ICON_SIZE) return;
         try {
             View srcIcon = findIconView(topTileView);
             View dstIcon = findIconView(extraTileView);
