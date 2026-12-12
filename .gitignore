@@ -32,3 +32,5 @@ status-*.txt
 usb_check.txt
 adb_recheck.txt
 tmpdir.txt
+# Kotlin 编译器的临时会话文件（每次构建都会变，不应进仓库）
+.kotlin/
