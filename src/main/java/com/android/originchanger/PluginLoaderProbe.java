@@ -532,6 +532,13 @@ final class PluginLoaderProbe {
                         use.log(priority, tag, msg);
                     }
                 });
+                // 2026-12-12 滑条底边与睡眠胶囊齐平（+16px，scaleY 实现）
+                CcSliderBottomAlign.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
                 // ══════════════════════════════════════════════════════
                 // 2026-12-10 停用 CcIconScale
                 // ══════════════════════════════════════════════════════
@@ -623,6 +630,28 @@ final class PluginLoaderProbe {
             } catch (Throwable t) {
                 use.log(Log.WARN, TAG, "CcIosMediaHook install failed: " + t);
             }
+        }
+
+        // ══════════════════════════════════════════════════════════════
+        // 2026-12-12 媒体卡「内部排版」改造
+        // ══════════════════════════════════════════════════════════════
+        //  🔴 必须放在 MEDIA_HOOK_ENABLED 之外！
+        //  那个开关是编译期常量 false，R8 会把 if 内的代码整块消除，
+        //  连带着把 CcMediaLayout 判定为不可达一并裁掉
+        //  （这也是 CcIosMediaHook 自绘卡从未上屏的真正原因）。
+        //  本功能只调整原生卡的内部 LayoutParams，不替换整张卡。
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcMediaLayout.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcMediaLayout install failed: " + t);
         }
     }
 

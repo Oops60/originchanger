@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ══════════════════════════════════════════════════════════════════
+  控制中心媒体卡「右上角投屏按钮」自绘矢量图标   2026-12-12
+  ══════════════════════════════════════════════════════════════════
+  里面是高精度矢量灰白图标，外面用适合材质的圆包住（= 关闭态磁贴材质）。
+
+  ── 参数怎么来的 ──
+  先做 Kasa 圆拟合拿到圆心和半径，之后**不再靠角度直方图**：
+  把参考图标二值化成掩膜（阈值 170），对候选参数逐个渲染并计算 IoU，
+  再做 4 轮坐标下降细化。最终 IoU = 0.948（对 139x139、1578 个白像素）。
+
+  为什么不用「角度缺口」定跨度：参考图是模糊的，缺口测量会被
+  抗锯齿和模糊带偏，得出 296/286/264 这种偏大的值（实测该组 IoU 只有 0.843）。
+  IoU 优化给出的真实跨度是 266/261/252 —— 三条弧其实很接近。
+
+    圆心       (68.50, 69.00)   视口坐标（= 卡内 411.5, 117.0）
+    半径       27.81 / 19.47 / 10.90
+    线宽       3.6（设备实测：声明 4.0 会渲染成 4.6，参考实测 4.15 → 4.0/1.11）
+    跨度       外 266° / 中 261° / 内 252°，缺口对称于正下方 90°
+    圆底       直径 139，圆心 (69.5,69.5)，0x1FFFFFFF（12% 白）
+    三角形     顶点 (68.65, 73.5)，底边 y=97，x 50..87
+               （宽 37、高 23.5；顶点比弧心低 4.5px）
+
+  ── 视口换算 ──
+  以圆底左上角为原点，视口 139x139 与卡片像素 1:1。
+  intrinsic 34.75dp = 139px（density 4），与 ImageView 边长一致 → 1:1 不缩放。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="34.75dp"
+    android:height="34.75dp"
+    android:viewportWidth="139"
+    android:viewportHeight="139">
+
+    <!-- 圆底：0x1FFFFFFF = 12% 白，与控制中心关闭态磁贴同一材质 -->
+    <path
+        android:pathData="M69.5,0 A69.5,69.5 0 1 1 69.5,139 A69.5,69.5 0 1 1 69.5,0 Z"
+        android:fillColor="#1FFFFFFF" />
+
+    <!-- 外弧 r=27.81，137° → 43°，sweep 266° -->
+    <path
+        android:pathData="M48.16,87.97 A27.81,27.81 0 1 1 88.84,87.97"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+
+    <!-- 中弧 r=19.47，139.5° → 40.5°，sweep 261° -->
+    <path
+        android:pathData="M53.70,81.64 A19.47,19.47 0 1 1 83.30,81.64"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+
+    <!-- 内弧 r=10.90，144° → 36°，sweep 252° -->
+    <path
+        android:pathData="M59.68,75.41 A10.90,10.90 0 1 1 77.32,75.41"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+
+    <!-- 实心三角：顶点 (68.65,73.5)，底边 y=97，x 48.5..88.5 -->
+    <path
+        android:pathData="M68.65,73.5 L87,97 L50,97 Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>

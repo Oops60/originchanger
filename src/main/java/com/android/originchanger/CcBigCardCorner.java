@@ -139,8 +139,21 @@ final class CcBigCardCorner {
      */
     private static final boolean MEDIA_BGVIEW_CUSTOM_RADIUS = true;
 
-    /** 媒体卡目标圆角（dp）。iOS 大卡约 38pt → 360/393*38 = 34.8dp */
-    private static final float MEDIA_RADIUS_DP = 34.8f;
+    /**
+     * 媒体卡目标圆角（dp）。
+     *
+     * 2026-12-12 改为与连接卡共用 {@link #TARGET_RADIUS_DP}（28dp）。
+     *
+     * 之前是 34.8dp（按 iOS 大卡 38pt × 360/393 换算），结果媒体卡比连接区更圆，
+     * 两张卡并排时圆角明显不齐 —— 用户要求「媒体卡的圆角跟连接区对齐」。
+     *
+     * ⚠ 媒体卡的圆角有两条路径都会写，而且会打架：
+     *   ① 玻璃层 hook（TARGET_PARENTS 含 Vivo4x2MixWidgetContainer）→ 28dp
+     *   ② 本类的 setCustomRadius（applyMediaCustomRadius）→ 原来是 34.8dp
+     *   ② 是后写的，覆盖 ①，所以媒体卡实际是 34.8dp。
+     * 统一到同一个常量后两边不再冲突。
+     */
+    private static final float MEDIA_RADIUS_DP = TARGET_RADIUS_DP;
 
     /** 媒体卡圆角承载者的 OutlineProvider 类名（OriginOS 混淆名） */
     private static final String MEDIA_PROBE_TAG = "com.originui.core.utils.c";
@@ -353,9 +366,13 @@ final class CcBigCardCorner {
     private static void hookTileBgView(final XposedInterface xposed,
                                        final ClassLoader pluginCl, final LogSink sink) {
         try {
+            markText("tile-hook", "enter cls=" + CLS_TILE_BASE);
             Class<?> base = Class.forName(CLS_TILE_BASE, false, pluginCl);
+            markText("tile-hook", "class ok=" + base.getName()
+                    + " cl=" + base.getClassLoader());
             Method initBg = base.getDeclaredMethod("initBgView");
             initBg.setAccessible(true);
+            markText("tile-hook", "method ok: " + initBg);
             xposed.hook(initBg).intercept(new XposedInterface.Hooker() {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
@@ -364,6 +381,9 @@ final class CcBigCardCorner {
                         Object self = chain.getThisObject();
                         if (!(self instanceof View)) return r;
                         final View tile = (View) self;
+                        markText("tile-intercept", "tile=" + tile.getClass().getName()
+                                + " isCustom=" + tile.getClass().getName()
+                                        .contains("VivoSuperQSTileCustomViewImpl"));
                         if (bgHookLog++ < 6) {
                             sink.log(Log.INFO, TAG, "initBgView called on "
                                     + tile.getClass().getName());
@@ -394,8 +414,14 @@ final class CcBigCardCorner {
                                         // 判定推迟到 provider 回调时（那时子树一定完整）
                                         installFilletProbe(bgView, pluginCl, sink,
                                                 "MEDIA?" + System.identityHashCode(tile));
-                                        if (MEDIA_BGVIEW_CUSTOM_RADIUS
-                                                && isMediaTileGlass(bgView)) {
+                                        final boolean isMedia = isMediaTileGlass(bgView);
+                                        markText("bgview", "isMediaGlass=" + isMedia
+                                                + "\ncls=" + bgView.getClass().getName()
+                                                + "\nbounds=" + bgView.getLeft() + ","
+                                                + bgView.getTop() + " "
+                                                + bgView.getWidth() + "x"
+                                                + bgView.getHeight());
+                                        if (MEDIA_BGVIEW_CUSTOM_RADIUS && isMedia) {
                                             applyMediaCustomRadius(bgView, sink);
                                         }
                                     }
@@ -407,7 +433,9 @@ final class CcBigCardCorner {
                 }
             });
             sink.log(Log.INFO, TAG, "initBgView hook installed");
+            markText("tile-hook", "hook installed OK");
         } catch (Throwable t) {
+            markText("tile-hook", "FAIL: " + t);
             sink.log(Log.WARN, TAG, "initBgView hook skip: " + t);
         }
     }
@@ -561,6 +589,7 @@ final class CcBigCardCorner {
             // 只处理玻璃层
             if (!"com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectSimpleView"
                     .equals(bgView.getClass().getName())) {
+                markText("mediaradius", "skip not-glass: " + bgView.getClass().getName());
                 return;
             }
             float rPx = MEDIA_RADIUS_DP * bgView.getResources()
@@ -569,6 +598,9 @@ final class CcBigCardCorner {
                     "setCustomRadius", float.class, float.class);
             m.setAccessible(true);
             m.invoke(bgView, rPx, rPx);
+            markText("mediaradius", "ok dp=" + MEDIA_RADIUS_DP + " px=" + rPx
+                    + " bounds=" + bgView.getLeft() + "," + bgView.getTop() + " "
+                    + bgView.getWidth() + "x" + bgView.getHeight());
             // 触发几何更新
             try {
                 Method upd = bgView.getClass()
@@ -581,6 +613,7 @@ final class CcBigCardCorner {
             sink.log(Log.INFO, TAG, "media customRadius -> " + MEDIA_RADIUS_DP
                     + "dp (" + rPx + "px) on bgView");
         } catch (Throwable t) {
+            markText("mediaradius", "fail: " + t);
             sink.log(Log.WARN, TAG, "media customRadius fail: " + t);
             Safety.fail("media-custom-radius", t);
         }
@@ -710,8 +743,17 @@ final class CcBigCardCorner {
         try {
             String hit = matchTarget(v);
             // 诊断：把前若干次玻璃层的父链全打出来，用于确认媒体卡的真实容器
-            if (DIAG_COUNT.getAndIncrement() < 14) {
+            final int di = DIAG_COUNT.getAndIncrement();
+            if (di < 14) {
                 sink.log(Log.INFO, TAG, "glass chain: " + chainOf(v) + " | hit=" + hit);
+            }
+            // 落盘版诊断：logcat 抓不到本模块日志，只能写文件
+            if (di < 40) {
+                markText("chain" + di, "hit=" + hit
+                        + "\nouter=" + isOuterMostGlass(v)
+                        + "\n" + chainOf(v)
+                        + "\nbounds=" + v.getLeft() + "," + v.getTop() + " "
+                        + v.getWidth() + "x" + v.getHeight());
             }
             if (hit == null) return;
             if (!isOuterMostGlass(v)) return;
@@ -920,6 +962,23 @@ final class CcBigCardCorner {
             return d.getDeclaredMethod("setMaterialCornerRadius", View.class, cr);
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    /** 落盘文本（调试用，覆盖写） */
+    private static void markText(String name, String text) {
+        try {
+            java.io.File dir = new java.io.File(
+                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+            if (!dir.exists()) dir.mkdirs();
+            java.io.File f = new java.io.File(dir, "bigcorner." + safe(name) + ".mark");
+            java.io.FileWriter w = new java.io.FileWriter(f);
+            try {
+                w.write(text == null ? "null" : text);
+            } finally {
+                w.close();
+            }
+        } catch (Throwable ignored) {
         }
     }
 
