@@ -45,10 +45,42 @@ final class MediaCardStyler {
     private static final java.util.Map<View, String> IDNAME_CACHE =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
-    /** 只关心这三个 id；其它 id 直接短路 */
+    /** 只关心这几个 id；其它 id 直接短路 */
     private static boolean isMediaButton(String name) {
         return "ib_prev_song".equals(name) || "ib_next_song".equals(name)
-                || "ib_play_pause".equals(name);
+                || "ib_play_pause".equals(name)
+                // 新版（2026-12-12 系统更新后）改成了 menu_* 这套名字
+                || "menu_prev".equals(name) || "menu_next".equals(name)
+                || "menu_play_control".equals(name);
+    }
+
+    /** 把新版名字归一化成旧名字，后面所有比较都不用改。 */
+    private static String canonical(String name) {
+        if ("menu_prev".equals(name)) return "ib_prev_song";
+        if ("menu_next".equals(name)) return "ib_next_song";
+        if ("menu_play_control".equals(name)) return "ib_play_pause";
+        return name;
+    }
+
+    /**
+     * 解析媒体按钮角色：先看自己，再沿父链最多 5 层。
+     *
+     * 新版 menu_prev/menu_next/menu_play_control 是 RelativeLayout，
+     * 真正的图标是里面**没有 id** 的 ImageView，
+     * 所以只按自身 id 判断永远命中不了，必须向上找。
+     */
+    private static String roleOf(View v) {
+        String n = canonical(idName(v));
+        if (isMediaButton(n)) return n;
+        View p = v;
+        for (int i = 0; i < 5; i++) {
+            android.view.ViewParent vp = p.getParent();
+            if (!(vp instanceof View)) break;
+            p = (View) vp;
+            String pn = canonical(idName(p));
+            if (isMediaButton(pn)) return pn;
+        }
+        return null;
     }
 
     private MediaCardStyler() {}
@@ -89,12 +121,29 @@ final class MediaCardStyler {
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
                     try {
                         Object self = chain.getThisObject();
-                        if (self instanceof ImageButton) {
-                            ImageButton ib = (ImageButton) self;
-                            String name = idName(ib);
-                            if (!isMediaButton(name)) {
-                                return chain.proceed();   // 非媒体按钮直接放行，不查资源名
+                        if (self instanceof android.widget.ImageView) {
+                            android.widget.ImageView ib = (android.widget.ImageView) self;
+                            String name = roleOf(ib);
+                            if (name == null) {
+                                // 🔍 诊断：把没命中的 ImageView 记下来，
+                                //    看二级菜单那几个到底叫什么。
+                                try {
+                                    String own = idName(ib);
+                                    StringBuilder chainNames = new StringBuilder();
+                                    View q = ib;
+                                    for (int i = 0; i < 4 && q != null; i++) {
+                                        chainNames.append('>').append(idName(q));
+                                        android.view.ViewParent vp = q.getParent();
+                                        q = vp instanceof View ? (View) vp : null;
+                                    }
+                                    markMiss(own + "|" + chainNames
+                                            + "|w=" + ib.getWidth());
+                                } catch (Throwable ignored) {
+                                }
+                                return chain.proceed();   // 非媒体按钮直接放行
                             }
+                            markHit(name);
+                            applyIconScale(ib, name);
 
                             if ("ib_prev_song".equals(name)) {
                                 MediaIconDrawable d =
@@ -103,7 +152,7 @@ final class MediaCardStyler {
                                 chain.proceed(new Object[]{d});
                                 // ⚠ 2026-11-17 CPU 优化：日志限频（原来每次设置都 post+Runnable 打日志）
                                 if (DBG.getAndIncrement() < 10) {
-                                    final ImageButton fb = ib;
+                                    final android.widget.ImageView fb = ib;
                                     ib.post(new Runnable() {
                                         @Override
                                         public void run() {
@@ -167,9 +216,11 @@ final class MediaCardStyler {
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
                     try {
                         Object self = chain.getThisObject();
-                        if (self instanceof ImageButton) {
-                            ImageButton ib = (ImageButton) self;
-                            String name = idName(ib);
+                        if (self instanceof android.widget.ImageView) {
+                            android.widget.ImageView ib = (android.widget.ImageView) self;
+                            String name = roleOf(ib);
+                            if (name == null) return chain.proceed();
+                            applyIconScale(ib, name);
                             if ("ib_prev_song".equals(name)) {
                                 log.log(Log.INFO, TAG, "prev blocked setImageResource");
                                 MediaIconDrawable d = new MediaIconDrawable(
@@ -209,7 +260,7 @@ final class MediaCardStyler {
         }
     }
 
-    private static boolean isPlaying(ImageButton ib) {
+    private static boolean isPlaying(android.widget.ImageView ib) {
         Boolean v = PLAYING.get(ib);
         return v != null && v;
     }
@@ -221,21 +272,24 @@ final class MediaCardStyler {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
                     Object self = chain.getThisObject();
-                    if (self instanceof ImageButton) {
-                        ImageButton ib = (ImageButton) self;
-                        if ("ib_play_pause".equals(idName(ib))) {
-                            final boolean now = !isPlaying(ib);
-                            PLAYING.put(ib, now);
-                            ib.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    ib.setImageDrawable(new MediaIconDrawable(
-                                            now ? MediaIconDrawable.PAUSE
-                                                    : MediaIconDrawable.PLAY,
-                                            pickTint(ib)));
-                                }
-                            });
-                            log.log(Log.INFO, TAG, "play state -> " + now);
+                    if (self instanceof View) {
+                        View v = (View) self;
+                        if ("ib_play_pause".equals(roleOf(v))) {
+                            final android.widget.ImageView iv = findIcon(v);
+                            if (iv != null) {
+                                final boolean now = !isPlaying(iv);
+                                PLAYING.put(iv, now);
+                                iv.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        iv.setImageDrawable(new MediaIconDrawable(
+                                                now ? MediaIconDrawable.PAUSE
+                                                        : MediaIconDrawable.PLAY,
+                                                pickTint(iv)));
+                                    }
+                                });
+                                log.log(Log.INFO, TAG, "play state -> " + now);
+                            }
                         }
                     }
                     return chain.proceed();
@@ -245,6 +299,171 @@ final class MediaCardStyler {
         } catch (Throwable t) {
             log.log(Log.WARN, TAG, "play state hook skip: " + t);
         }
+    }
+
+    /**
+     * 放大 prev/next 图标。
+     *
+     * ⚠ 2026-12-12 实测：新版这两个按钮里的 ImageView 盒子只有约 49x50，
+     *   图标按 FIT_CENTER 撑满盒子后被卡死（实测 45x26），
+     *   而 play 是 65x74，前后键小一大截。
+     *   盒子由插件布局决定，改 MediaIconDrawable 的比例/intrinsic 都没用
+     *   （0.92*49 的宽度上限才是瓶颈），所以在 view 层直接缩放，
+     *   不动盒子本身，避免影响插件自己的布局。
+     */
+    /**
+     * 给媒体按钮图标套缩放。
+     *
+     * 🔴 2026-12-13 定论（拿正常/问题两段录屏逐帧量出来的）：
+     *   正常版 prev/next 视觉宽 **141px**；
+     *   我改成「按 getWidth() 动态算」之后变成 **187px** —— 太大，
+     *   撑出容器边界，看起来就是「错位」。
+     *   固定 1.8 倍在标准卡片上给出的就是 141，是对的。
+     *
+     * 教训（写死在这里，别再动）：
+     *   1. 不要在布局回调里读 getWidth() 反复 setScale —— 值会抖，
+     *      还会 setScale→requestLayout→再回调，形成循环把 UI 线程占满，
+     *      表现为整机滑动卡死（已经发生过一次）。
+     *   2. 缩放用**固定系数** 1.8，主卡实测 141px 是基准，别改。
+     */
+    private static void applyIconScale(android.widget.ImageView iv, String role) {
+        float s = ("ib_prev_song".equals(role) || "ib_next_song".equals(role)) ? 1.8f : 1f;
+        if (iv.getScaleX() != s) iv.setScaleX(s);
+        if (iv.getScaleY() != s) iv.setScaleY(s);
+    }
+
+    /*
+     * inPlayPanel / PANEL_CACHE 已删除：
+     * 随 stylePlayPanelButtons 一起移除，那条路径基于「二级菜单按钮需要
+     * 单独缩放」的错误前提（实测两段录屏里播放面板按钮完全一致）。
+     */
+
+    /**
+     * 外部（布局校正）调用：重新套用三个媒体按钮的缩放。
+     *
+     * 为什么需要：控制中心是 RecyclerView，媒体卡会被回收复用。
+     * 打开媒体区二级菜单再返回时，item 被重新 bind，
+     * 若 drawable 命中缓存就不再走 setImageDrawable，
+     * 我们挂在那个方法上的缩放就不会执行 ——
+     * 表现就是 prev/next 先变回原生小图标，下一帧才被这里补回来（跳变）。
+     * 在全局布局回调里同步补一次，能赶在同一帧绘制之前。
+     */
+    static void reapplyScales(View prevBtn, View playBtn, View nextBtn) {
+        android.widget.ImageView a = findIcon(prevBtn);
+        if (a != null) applyIconScale(a, "ib_prev_song");
+        android.widget.ImageView b = findIcon(playBtn);
+        if (b != null) applyIconScale(b, "ib_play_pause");
+        android.widget.ImageView c = findIcon(nextBtn);
+        if (c != null) applyIconScale(c, "ib_next_song");
+    }
+
+    /**
+     * 扫描整棵窗口视图树，把**所有** prev/next/play 图标统一套上缩放。
+     *
+     * 🔴 为什么需要「扫全树」而不是只处理找到的那一组：
+     *   控制中心里同时存在多组媒体按钮 ——
+     *   折叠态主卡一组、展开态另一组、二级菜单里又是一组，
+     *   RecyclerView 复用还会留下已 detach 的实例。
+     *   之前只对 apply() 里 findView() 拿到的**第一组**套缩放，
+     *   其余几组保持原生尺寸 ⇒ 切换/动画时此大彼小，看起来就是「跳变」。
+     *   统一按 resource-id 名字扫全树，命中即套，才能真正一致。
+     *
+     * 只做 setScaleX/Y（不触发布局），可以安全地在布局回调里调。
+     *
+     * @return 处理的图标数量（0 表示一个都没找到）
+     */
+    static int reapplyScalesGlobal(View anyView) {
+        if (anyView == null) return 0;
+        View rootView = anyView.getRootView();
+        int[] n = new int[1];
+        walkScale(rootView, n);
+        return n[0];
+    }
+
+    private static void walkScale(View v, int[] n) {
+        if (v == null) return;
+        if (v instanceof android.widget.ImageView) {
+            String role = roleOf(v);
+            if (role != null && (v.getWidth() > 0 || v.getHeight() > 0)) {
+                applyIconScale((android.widget.ImageView) v, role);
+                n[0]++;
+                return;   // 图标自身已处理，不再往下钻
+            }
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                walkScale(g.getChildAt(i), n);
+            }
+        }
+    }
+
+    /** 落盘标记：记录命中的媒体按钮（排查用，最多 40 行）。 */
+    private static final java.util.Set<String> HIT_SEEN =
+            java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<String>());
+
+    /** 🔍 诊断：记录 roleOf 没命中的 ImageView（id 名 + 父链 + 宽度）。 */
+    private static void markMiss(String info) {
+        if (MISS_SEEN.size() >= 200) return;
+        if (!MISS_SEEN.add(info)) return;
+        try {
+            java.io.File dir = new java.io.File(
+                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+            if (!dir.exists()) dir.mkdirs();
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(
+                    new java.io.File(dir, "mediabtn.miss.mark"), true);
+            try {
+                fo.write((info + "\n").getBytes("UTF-8"));
+            } finally {
+                fo.close();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static final java.util.Set<String> MISS_SEEN =
+            java.util.Collections.newSetFromMap(new java.util.HashMap<String, Boolean>());
+
+    /*
+     * stylePlayPanelButtons / scaleIconIn / findByEntry 已删除。
+     *
+     * 原因：曾误以为「媒体区二级菜单」的 prev/next 需要单独缩放。
+     * 拿用户提供的正常/问题两段录屏逐帧测量后证实：
+     *   播放面板里 prev/next 视觉宽 76px，正常版和问题版**完全一致**，
+     *   面板本身没有任何问题。真正出错的是主卡静态状态被我放大到了 187px
+     *   （正常应为 141px）。所以这段代码是建立在错误前提上的，直接移除。
+     */
+
+    private static void markHit(String name) {
+        if (HIT_SEEN.size() >= 40) return;
+        try {
+            java.io.File dir = new java.io.File(
+                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+            if (!dir.exists()) dir.mkdirs();
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(
+                    new java.io.File(dir, "mediabtn.hit.mark"), true);
+            try {
+                fo.write((name + "\n").getBytes("UTF-8"));
+            } finally {
+                fo.close();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 取按钮里真正的图标 ImageView（新版按钮本身是 RelativeLayout）。 */
+    private static android.widget.ImageView findIcon(View v) {
+        if (v instanceof android.widget.ImageView) {
+            return (android.widget.ImageView) v;
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                android.widget.ImageView f = findIcon(g.getChildAt(i));
+                if (f != null) return f;
+            }
+        }
+        return null;
     }
 
     private static int pickTint(android.widget.ImageView iv) {

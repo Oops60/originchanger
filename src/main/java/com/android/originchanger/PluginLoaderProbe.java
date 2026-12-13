@@ -406,6 +406,9 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcBigCardCorner install failed: " + t);
         }
+        // 媒体卡圆角：VivoEffectHelper 路线已证伪（2026-12-13 实测 NO_HIT，
+        // 全插件扫描确认 VivoQsMixMusicContainer 从不使用 VivoEffectHelper），
+        // 因此不再安装。真正的圆角承载者由 CcMediaRadiusProbe 仪器化定位。
         // 网格尺寸调校：hook QsUtils.getFixedDimensionPixelOffset
         // 第一阶段为 passthrough（只观察不改值），确认零副作用后再逐个参数调。
         try {

@@ -30,13 +30,13 @@ final class CcGridTuner {
     private static final String CLS_QS_UTILS =
             "com.vivo.systemuiplugin.systemui.qs.utils.QsUtils";
 
-    static final int RES_GRID_H_SPACING    = 0x77071f55;
-    static final int RES_GRID_V_SPACING    = 0x77071f56;
-    static final int RES_GRID_INSET_BOTTOM = 0x77071f57;
-    static final int RES_GRID_INSET_H      = 0x77071f58;
-    static final int RES_GRID_INSET_TOP    = 0x77071f59;
+    static final int RES_GRID_H_SPACING    = 0x77071f7f;
+    static final int RES_GRID_V_SPACING    = 0x77071f81;
+    static final int RES_GRID_INSET_BOTTOM = 0x77071f82;
+    static final int RES_GRID_INSET_H      = 0x77071f83;
+    static final int RES_GRID_INSET_TOP    = 0x77071f84;
     /** 滑条图标距胶囊底部的 margin（原生 11.4dp） */
-    static final int RES_SEEKBAR_ICON_MARGIN = 0x77071db3;
+    static final int RES_SEEKBAR_ICON_MARGIN = 0x77071ddb;
 
     // ── 部件尺寸（TileSizeEnum 的 dimen 资源）─────────────────────────
     //
@@ -50,21 +50,21 @@ final class CcGridTuner {
     // 滑条 = SIZE_2x1（rowSpan 1, columnSpan 2）。
 
     /** SIZE_2x1 宽（原生 56dp = 224px）—— 音量/亮度滑条 */
-    static final int RES_TILE_2X1_W = 0x77071fea;
+    static final int RES_TILE_2X1_W = 0x77072015;
     /** SIZE_2x1 高（原生 132dp = 528px） */
-    static final int RES_TILE_2X1_H = 0x77071fe9;
+    static final int RES_TILE_2X1_H = 0x77072014;
     /** SIZE_1x1 宽（原生 56dp）—— 普通磁贴 */
-    static final int RES_TILE_1X1_W = 0x77071fe4;
+    static final int RES_TILE_1X1_W = 0x7707200f;
     /** SIZE_1x1 高（原生 74dp） */
-    static final int RES_TILE_1X1_H = 0x77071fdf;
+    static final int RES_TILE_1X1_H = 0x7707200a;
     /** SIZE_2x2 宽（原生 132dp）—— 大卡/媒体卡 */
-    static final int RES_TILE_2X2_W = 0x77071fec;
+    static final int RES_TILE_2X2_W = 0x77072017;
     /** SIZE_2x2 高（原生 132dp） */
-    static final int RES_TILE_2X2_H = 0x77071feb;
+    static final int RES_TILE_2X2_H = 0x77072016;
     /** SIZE_1x2 宽（原生 132dp） */
-    static final int RES_TILE_1X2_W = 0x77071fe8;
+    static final int RES_TILE_1X2_W = 0x77072013;
     /** SIZE_1x2 高（原生 56dp） */
-    static final int RES_TILE_1X2_H = 0x77071fe5;
+    static final int RES_TILE_1X2_H = 0x77072010;
 
     // ── 二级菜单滑条（长按滑条弹出的详情面板）─────────────────────
     //
@@ -81,13 +81,13 @@ final class CcGridTuner {
     // 这两个可能是横屏/其他分支使用，一并登记便于排查。
 
     /** 二级菜单滑条宽（110dp） */
-    static final int RES_DETAIL_SB_W = 0x77071cbd;
+    static final int RES_DETAIL_SB_W = 0x77071ce5;
     /** 二级菜单滑条高（300dp） */
-    static final int RES_DETAIL_SB_H = 0x77071cbc;
+    static final int RES_DETAIL_SB_H = 0x77071ce4;
     /** 详情 combine 宽（300dp） */
-    static final int RES_DETAIL_CW = 0x77071cc3;
+    static final int RES_DETAIL_CW = 0x77071ceb;
     /** 详情 combine 高（100dp） */
-    static final int RES_DETAIL_CH = 0x77071cba;
+    static final int RES_DETAIL_CH = 0x77071ce2;
 
     /**
      * 二级菜单滑条尺寸（dp）。
@@ -204,9 +204,9 @@ final class CcGridTuner {
     // 这里保留 SIZE_4x1 资源支持，供其他 4 列宽部件使用。
 
     /** SIZE_4x1 宽（原生 284dp） */
-    static final int RES_TILE_4X1_W = 0x77071fee;
+    static final int RES_TILE_4X1_W = 0x77072019;
     /** SIZE_4x1 高（原生 56dp） */
-    static final int RES_TILE_4X1_H = 0x77071fed;
+    static final int RES_TILE_4X1_H = 0x77072018;
 
     /**
      * 4x1 宽（dp）= 4 列 + 3 间距 = 290.3dp。
@@ -238,17 +238,17 @@ final class CcGridTuner {
     // 所以普通态和编辑态会一起变，不会跳变。
 
     /** 连接卡内磁贴 宽（原生 46dp） */
-    static final int RES_CG_ITEM_W = 0x77071fdd;
+    static final int RES_CG_ITEM_W = 0x77072008;
     /** 连接卡内磁贴 高（原生 46dp） */
-    static final int RES_CG_ITEM_H = 0x77071fdc;
+    static final int RES_CG_ITEM_H = 0x77072007;
     /** 带描述时的图标宽（原生 26dp） */
-    static final int RES_CG_DESC_ICON_W = 0x77071fde;
+    static final int RES_CG_DESC_ICON_W = 0x77072009;
     /** 描述图标上边距（原生 6dp） */
-    static final int RES_CG_DESC_ICON_MT = 0x77071fc0;
+    static final int RES_CG_DESC_ICON_MT = 0x77071feb;
     /** 描述文字上边距（原生 29dp） */
-    static final int RES_CG_DESC_TEXT_MT = 0x77071fc1;
+    static final int RES_CG_DESC_TEXT_MT = 0x77071fec;
     /** 描述文字最大宽（原生 34dp） */
-    static final int RES_CG_DESC_TEXT_MAXW = 0x77071fc2;
+    static final int RES_CG_DESC_TEXT_MAXW = 0x77071fed;
 
     /**
      * 连接卡内磁贴尺寸（dp）。原生 46dp -> 50.8dp（放大 1.103 倍）。
@@ -352,7 +352,6 @@ final class CcGridTuner {
      */
     private static void hookResourcesDimens(final XposedInterface xposed,
                                             final CcBigCardCorner.LogSink sink) {
-        if (!ENABLE_DETAIL_SLIDER) return;
         try {
             Class<?> res = android.content.res.Resources.class;
             final Method m = res.getDeclaredMethod("getDimensionPixelSize", int.class);
@@ -366,6 +365,28 @@ final class CcGridTuner {
                         if (!(arg instanceof Integer)) return base;
                         int id = (Integer) arg;
                         int orig = (base instanceof Integer) ? (Integer) base : 0;
+                        // 诊断：记录 dimen 的 ID / 名字 / 值。
+                        // 2026-12-12 系统更新后 0x77xxxxxx 这些动态资源 ID 可能整体变了，
+                        // 而 tunedPx() 全靠 ID 匹配 → 放大静默失效。先 dump 出真名再改。
+                        if (DIMEN_DUMP_ON) {
+                            Object self = chain.getThisObject();
+                            if (self instanceof android.content.res.Resources) {
+                                android.content.res.Resources rr =
+                                        (android.content.res.Resources) self;
+                                // 只登记插件自己的 Resources（系统/SystemUI 的实例
+                                // 对插件 id 调 getResourceName 会抛异常）
+                                try {
+                                    if (sPluginRes == null
+                                            && "com.vivo.systemuiplugin".equals(
+                                                    rr.getResourcePackageName(id))) {
+                                        sPluginRes = rr;
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                                dumpDimen(rr, id, orig);
+                            }
+                        }
+                        if (!ENABLE_DETAIL_SLIDER) return base;
                         int want = tunedPx(id, orig);
                         if (want != orig) return want;
                     } catch (Throwable t) {
@@ -377,6 +398,40 @@ final class CcGridTuner {
             sink.log(Log.INFO, TAG, "Resources.getDimensionPixelSize hooked (detail slider)");
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "Resources dimen hook skip: " + t);
+        }
+    }
+
+    /** 打开 dimen dump（2026-12-12 排查放大失效用）。排查完成，已关闭。 */
+    private static final boolean DIMEN_DUMP_ON = false;
+
+    private static final java.util.Set<Integer> DIMEN_SEEN =
+            java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<Integer>());
+
+    /** 把「资源 ID → 资源名 → 像素值」写进落盘文件，每个 ID 只写一次，上限 500 条。 */
+    private static void dumpDimen(android.content.res.Resources r, int id, int px) {
+        if (DIMEN_SEEN.size() >= 500) return;
+        if (!DIMEN_SEEN.add(id)) return;
+        try {
+            String nm = r.getResourceName(id);
+            appendMark("dimens", id + "  " + nm + "  = " + px + "\n");
+        } catch (Throwable t) {
+            // 不是这个 Resources 的 id，忽略
+        }
+    }
+
+    private static void appendMark(String suffix, String text) {
+        try {
+            java.io.File dir = new java.io.File(
+                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+            if (!dir.exists()) dir.mkdirs();
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(
+                    new java.io.File(dir, "gridtuner." + suffix + ".mark"), true);
+            try {
+                fo.write(text.getBytes("UTF-8"));
+            } finally {
+                fo.close();
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -504,7 +559,75 @@ final class CcGridTuner {
         return Math.round(targetDp * density);
     }
 
+    /**
+     * 动态资源 ID → 常量 的「按名字」桥接。
+     *
+     * ⚠ 2026-12-12 系统更新（CP2A.260605.016_V000L1）之后，
+     *   vivo 的 0x77xxxxxx 动态资源 ID **整体位移**（例如
+     *   vivo_super_qs_tile_size_2x1_width 由 0x77071fea 变成 0x77072015），
+     *   而 tunedPx 原来全靠数字 ID 匹配 → 一个都匹配不上 →
+     *   底下磁贴和其他组件的放大**静默失效**（用户报告「放大效果全丢了」）。
+     *
+     * 资源名是稳定的，所以这里把名字映射回常量，主逻辑保持不变；
+     * 数字 ID 已同步到新版，作为 nameOf() 不可用时的兜底。
+     */
+    private static int leafToResId(String leaf) {
+        switch (leaf) {
+            case "vivo_super_qs_grid_horizontal_spacing": return RES_GRID_H_SPACING;
+            case "vivo_super_qs_grid_vertical_spacing": return RES_GRID_V_SPACING;
+            case "vivo_super_qs_grid_wrapper_inset_bottom": return RES_GRID_INSET_BOTTOM;
+            case "vivo_super_qs_grid_wrapper_inset_h": return RES_GRID_INSET_H;
+            case "vivo_super_qs_grid_wrapper_inset_top": return RES_GRID_INSET_TOP;
+            case "vivo_qs_seekbar_icon_margin": return RES_SEEKBAR_ICON_MARGIN;
+            case "vivo_super_qs_tile_size_2x1_width": return RES_TILE_2X1_W;
+            case "vivo_super_qs_tile_size_2x1_height": return RES_TILE_2X1_H;
+            case "vivo_super_qs_tile_size_1x1_width": return RES_TILE_1X1_W;
+            case "vivo_super_qs_tile_size_1x1_height": return RES_TILE_1X1_H;
+            case "vivo_super_qs_tile_size_2x2_width": return RES_TILE_2X2_W;
+            case "vivo_super_qs_tile_size_2x2_height": return RES_TILE_2X2_H;
+            case "vivo_super_qs_tile_size_1x2_width": return RES_TILE_1X2_W;
+            case "vivo_super_qs_tile_size_1x2_height": return RES_TILE_1X2_H;
+            case "vivo_qs_brightness_detail_seekbar_width": return RES_DETAIL_SB_W;
+            case "vivo_qs_brightness_detail_seekbar_height": return RES_DETAIL_SB_H;
+            case "vivo_qs_brightness_detail_width_combine": return RES_DETAIL_CW;
+            case "vivo_qs_brightness_detail_height_combine": return RES_DETAIL_CH;
+            case "vivo_super_qs_tile_size_4x1_width": return RES_TILE_4X1_W;
+            case "vivo_super_qs_tile_size_4x1_height": return RES_TILE_4X1_H;
+            case "vivo_super_qs_tile_size_1x1_connect_group_item_width": return RES_CG_ITEM_W;
+            case "vivo_super_qs_tile_size_1x1_connect_group_item_height": return RES_CG_ITEM_H;
+            case "vivo_super_qs_tile_size_1x1_connect_group_item_with_desc_icon_width": return RES_CG_DESC_ICON_W;
+            case "vivo_super_qs_tile_desc_icon_margin_top": return RES_CG_DESC_ICON_MT;
+            case "vivo_super_qs_tile_desc_text_margin_top": return RES_CG_DESC_TEXT_MT;
+            case "vivo_super_qs_tile_desc_text_max_width": return RES_CG_DESC_TEXT_MAXW;
+            default: return 0;
+        }
+    }
+
+    /** 插件 Resources 实例（用于把 id 反查成名字），只认 com.vivo.systemuiplugin。 */
+    private static volatile android.content.res.Resources sPluginRes;
+
+    private static String leafOf(int resId) {
+        android.content.res.Resources r = sPluginRes;
+        if (r == null) return null;
+        try {
+            String n = r.getResourceName(resId);
+            int slash = n.lastIndexOf('/');
+            return slash >= 0 ? n.substring(slash + 1) : n;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     private static int tunedPx(int resId, int origPx) {
+        String leaf = leafOf(resId);
+        if (leaf != null) {
+            int mapped = leafToResId(leaf);
+            if (mapped != 0) return tunedById(mapped, origPx);
+        }
+        return tunedById(resId, origPx);
+    }
+
+    private static int tunedById(int resId, int origPx) {
         float density;
         // ── 部件尺寸（TileSizeEnum 资源）──────────────────────────────
         // 原生值见 vivo 的尺寸公式 width(n) = n*56 + (n-1)*20：

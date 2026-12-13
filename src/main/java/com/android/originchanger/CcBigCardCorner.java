@@ -48,7 +48,7 @@ final class CcBigCardCorner {
     private static final String TAG = "CcBigCorner";
 
     /** 目标圆角：28dp（vivo 原生 31dp，按 iOS 大卡量级小一点） */
-    private static final float TARGET_RADIUS_DP = 28f;
+    static final float TARGET_RADIUS_DP = 28f;
 
     /** 媒体卡 outline 测试半径（明显偏小，用于验证裁剪是否真的起作用） */
     private static final float MEDIA_TEST_RADIUS_DP = 6f;
@@ -137,7 +137,24 @@ final class CcBigCardCorner {
      * → hook initBgView，若该 tile 的子树里有媒体卡，就对 bgView
      *   调 setCustomRadius。
      */
-    private static final boolean MEDIA_BGVIEW_CUSTOM_RADIUS = true;
+    /**
+     * 2026-12-13 关闭。
+     *
+     * 媒体卡的圆角改由 {@link CcMediaRadiusHelper} 接管（hook VivoEffectHelper.getRadius）。
+     * 原因：VivoQsMixMusicContainer 的 setCustomRadius / updateFilletClipPath /
+     * useTileRadius / setUseG2Corner **方法体全是 return-void**，
+     * 这条路径即使“调用成功”也永远不改变像素，留着只会产生误导性的
+     * 「applied via inst-1f」日志。
+     */
+    private static final boolean MEDIA_BGVIEW_CUSTOM_RADIUS = false;
+
+    /**
+     * 2026-12-13 关闭。
+     *
+     * 同样是空方法调用（VivoQsMixMusicContainer 自己那套材质接口全被置空），
+     * 每帧 layout 都跑一遍纯属浪费，且会写误导性 mark。
+     */
+    private static final boolean MEDIA_APPLY_VIA_CONTAINER = false;
 
     /**
      * 媒体卡目标圆角（dp）。
@@ -465,6 +482,16 @@ final class CcBigCardCorner {
                                                                                int ol, int ot,
                                                                                int or, int ob) {
                                                         probeMediaCard(v, pluginCl, sink);
+                                                        // 媒体卡的玻璃由 VivoQsMixMusicContainer 自己
+                                                        // 作为 VivoEffectView 渲染，没有 bgView，
+                                                        // setCustomFilletProvider 也是空方法。
+                                                        //
+                                                        // ⚠ 2026-12-13：这里的 applyMaterialCornerTo()
+                                                        // 调用的是容器上**空实现**的方法，永远无效。
+                                                        // 真正生效的路径在 CcMediaRadiusHelper。
+                                                        if (MEDIA_APPLY_VIA_CONTAINER) {
+                                                            applyMaterialCornerTo(v, pluginCl, sink);
+                                                        }
                                                     }
                                                 });
                                     }
@@ -485,6 +512,199 @@ final class CcBigCardCorner {
             }
         }
     }
+
+    /**
+     * 媒体卡圆角（dp）。
+     *
+     * 支持运行时覆盖：往 /data/local/tmp/cc_radius.txt 写一个数字即可，
+     * 折叠再展开控制中心就会按新值重设——这样试数值不用每次重启 SystemUI。
+     * 文件不存在时用编译期常量。
+     */
+    private static float mediaRadiusDp() {
+        try {
+            java.io.File f = new java.io.File("/data/local/tmp/cc_radius.txt");
+            if (f.exists()) {
+                java.io.BufferedReader r = new java.io.BufferedReader(
+                        new java.io.FileReader(f));
+                try {
+                    String s = r.readLine();
+                    if (s != null) {
+                        float v = Float.parseFloat(s.trim());
+                        if (v > 0) return v;
+                    }
+                } finally {
+                    r.close();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return MEDIA_RADIUS_DP;
+    }
+
+    /**
+     * 对媒体卡容器本体调用 {@code setMaterialCornerRadius}。
+     *
+     * 为什么是这条通路：媒体卡（VivoQsMixMusicContainer）自己 implements
+     * VivoEffectView 并作为 VivoEffectView 渲染玻璃，**没有 bgView**
+     * （VivoSuperQSTileCustomViewImpl.initView() 里只是 addView，不建 bgView），
+     * 所以 initBgView hook 和 setCustomFilletProvider 都走不到它。
+     * 而连接卡的 28dp 是通过 setMaterialCornerRadius(View, CornerRadius) 生效的，
+     * 该方法是静态的、接收任意 View，因此直接对容器调用。
+     */
+    private static void applyMaterialCornerTo(View v, ClassLoader pluginCl, LogSink sink) {
+        try {
+            // ── 反射 dump：找出这个容器真正的圆角承载者 ──
+            // setMaterialCornerRadius 对它无效（10dp 与 28dp 渲染完全一样），
+            // 所以必须找到真正控制它的字段/方法。
+            if (diagDumped.add(v)) {
+                StringBuilder sb = new StringBuilder();
+                sb.append("cls=").append(v.getClass().getName())
+                  .append(" size=").append(v.getWidth()).append('x').append(v.getHeight())
+                  .append("\n--- interfaces ---\n");
+                for (Class<?> i : v.getClass().getInterfaces()) sb.append(i.getName()).append('\n');
+                sb.append("--- fields (corner/radius/fillet/helper/effect) ---\n");
+                for (Class<?> c = v.getClass(); c != null && c != Object.class;
+                     c = c.getSuperclass()) {
+                    for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                        String n = f.getName().toLowerCase();
+                        if (n.contains("corner") || n.contains("radius") || n.contains("fillet")
+                                || n.contains("helper") || n.contains("effect")
+                                || n.contains("hwlay")) {
+                            sb.append(c.getSimpleName()).append('.').append(f.getName())
+                              .append(" : ").append(f.getType().getSimpleName()).append('\n');
+                        }
+                    }
+                }
+                sb.append("--- methods (corner/radius/fillet) ---\n");
+                for (Class<?> c = v.getClass(); c != null && c != Object.class;
+                     c = c.getSuperclass()) {
+                    for (Method m : c.getDeclaredMethods()) {
+                        String n = m.getName().toLowerCase();
+                        if (n.contains("corner") || n.contains("radius") || n.contains("fillet")) {
+                            sb.append(c.getSimpleName()).append('.').append(m.getName())
+                              .append('(');
+                            Class<?>[] ps = m.getParameterTypes();
+                            for (int i = 0; i < ps.length; i++) {
+                                if (i > 0) sb.append(',');
+                                sb.append(ps[i].getSimpleName());
+                            }
+                            sb.append(")\n");
+                        }
+                    }
+                }
+                markText("mediadump", sb.toString());
+            }
+            // ── 真正的通路（2026-12-12 反射 dump 确认）──
+            // VivoQsMixMusicContainer 自己暴露了：
+            //   setCustomRadius(float, float)
+            //   updateFilletClipPath()
+            //   useTileRadius(boolean) / setUseG2Corner(boolean)
+            // 之前 applyMediaCustomRadius() 里就写着 setCustomRadius 的调用，
+            // 但方法开头有个 class 白名单只放行 VivoEffectSimpleView，
+            // 媒体卡是 VivoQsMixMusicContainer → 每次都被 return 掉，
+            // 所以圆角永远停在 vivo 原生的 31dp。
+            // setMaterialCornerRadius 对它是无效的（10dp 与 28dp 渲染完全一样，已实测）。
+            float dp = mediaRadiusDp();
+            float rPx = dp * v.getResources()
+                    .getDisplayMetrics().density;
+            boolean applied = false;
+            Throwable firstErr = null;
+            // ① 先退出「跟随磁贴圆角」模式。
+            //    useTileRadius(true) 时容器会按磁贴尺寸自己算圆角，
+            //    setCustomRadius 写进去也会被忽略——这是本次没生效的头号嫌疑。
+            boolean tileModeOff = false;
+            try {
+                Method u = v.getClass().getMethod("useTileRadius", boolean.class);
+                u.setAccessible(true);
+                u.invoke(v, false);
+                tileModeOff = true;
+            } catch (Throwable ignored) {
+            }
+            // ② 关掉 G2 超椭圆，走普通圆角，避免和连接卡的形状不一致
+            boolean g2Off = false;
+            try {
+                Method u = v.getClass().getMethod("setUseG2Corner", boolean.class);
+                u.setAccessible(true);
+                u.invoke(v, false);
+                g2Off = true;
+            } catch (Throwable ignored) {
+            }
+            // ③ 实例方法 View.setMaterialCornerRadius(float)
+            //    这是写在平台 View 上的 vivo 扩展，与之前用的静态委托器
+            //    VivoMaterialBlurDelegator.setMaterialCornerRadius(View, CornerRadius)
+            //    不是同一条路（后者对媒体卡实测无效）。
+            String how = null;
+            try {
+                Method m = v.getClass().getMethod("setMaterialCornerRadius", float.class);
+                m.setAccessible(true);
+                m.invoke(v, rPx);
+                applied = true;
+                how = "inst-1f";
+            } catch (Throwable t) {
+                firstErr = t;
+            }
+            // ④ 四角版本
+            if (!applied) {
+                try {
+                    Method m = v.getClass().getMethod("setMaterialCornerRadius",
+                            float.class, float.class, float.class, float.class);
+                    m.setAccessible(true);
+                    m.invoke(v, rPx, rPx, rPx, rPx);
+                    applied = true;
+                    how = "inst-4f";
+                } catch (Throwable t) {
+                    firstErr = t;
+                }
+            }
+            // ⑤ 容器自己的 setCustomRadius（已实测 100dp 与 28dp 渲染一致 = 空操作，留作兜底）
+            if (!applied) {
+                try {
+                    Method m = v.getClass().getMethod("setCustomRadius",
+                            float.class, float.class);
+                    m.setAccessible(true);
+                    m.invoke(v, rPx, rPx);
+                    applied = true;
+                    how = "setCustomRadius";
+                } catch (Throwable t) {
+                    firstErr = t;
+                }
+            }
+            if (applied) {
+                // 触发 fillet 几何重算，否则只改字段不重绘
+                try {
+                    Method u = v.getClass().getMethod("updateFilletClipPath");
+                    u.setAccessible(true);
+                    u.invoke(v);
+                } catch (Throwable ignored) {
+                }
+                v.invalidate();
+                markText("mediaradius", "applied via " + how
+                        + " cls=" + v.getClass().getSimpleName()
+                        + " dp=" + dp + " px=" + rPx
+                        + " tileModeOff=" + tileModeOff + " g2Off=" + g2Off
+                        + " size=" + v.getWidth() + "x" + v.getHeight());
+                return;
+            }
+            markText("mediaradius", "setCustomRadius failed: " + firstErr);
+            Object corner = newCornerViaUnsafe(pluginCl, rPx);
+            if (corner == null) {
+                return;
+            }
+            Method set = findSetMaterialCornerRadius(pluginCl);
+            if (set == null) {
+                return;
+            }
+            set.invoke(null, v, corner);
+            markText("mediaradius", "fallback material cls=" + v.getClass().getSimpleName()
+                    + " px=" + rPx);
+        } catch (Throwable t) {
+            markText("mediaradius", "fail: " + t);
+        }
+    }
+
+    private static final java.util.Set<View> diagDumped =
+            java.util.Collections.newSetFromMap(
+                    new java.util.WeakHashMap<View, Boolean>());
 
     /** 探明媒体卡的圆角承载方式；并对本体尝试 outline 裁剪。 */
     private static void probeMediaCard(final View v, final ClassLoader pluginCl2,
@@ -880,12 +1100,31 @@ final class CcBigCardCorner {
 
     // ---------------------------------------------------------------- 圆角
 
+    /**
+     * 对一块玻璃层（VivoEffectSimpleView）应用目标半径 28dp。
+     *
+     * 供 CcMediaGlassFinder 调用：媒体卡的卡面玻璃与连接卡是同一个类，
+     * 所以走完全相同的 setMaterialCornerRadius 通路即可。
+     *
+     * @return true 表示调用成功（不代表像素已验证）
+     */
+    static boolean applyRadiusToGlass(View glass, LogSink sink) {
+        if (glass == null) return false;
+        try {
+            ClassLoader cl = glass.getClass().getClassLoader();
+            applyRadius(glass, "media-glass", sink, cl);
+            return true;
+        } catch (Throwable t) {
+            Safety.fail("media-glass-radius", t);
+            return false;
+        }
+    }
+
     private static final java.util.Map<View, Integer> LAST_W =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<View, Integer>());
 
     private static void applyRadius(View view, String kind, LogSink sink,
-                                    ClassLoader pluginCl) {
-        try {
+                                    ClassLoader pluginCl) {        try {
             int sig = view.getWidth() * 31 + view.getHeight();
             Integer last = LAST_W.get(view);
             if (last != null && last == sig) return;
