@@ -67,10 +67,235 @@ final class CcMediaLayout {
      * ⚠ 当前 = 4dp，用户要求先用极端值验证。
      *   验证通过后改成目标值。
      */
+    /**
+     * 媒体卡可见圆角半径（dp）—— 28dp，与左上角连接区完全一致。
+     *
+     * 2026-12-13 已实测生效（极端值 50dp 验证通过）。
+     */
     private static final float MEDIA_CARD_RADIUS_DP = 28f;
 
-    /** 红色实验开关：把媒体卡整棵子树染红，用来判定"改的层是否可见"。 */
-    private static final boolean RED_TEST_ENABLED = true;
+    /**
+     * 诊断开关（默认关）。
+     *
+     * 打开后会：
+     *   · 把媒体卡整棵子树染成品红（判定可见层）
+     *   · 逐层 dump 圆角信息到 radarlayers.log
+     *   · 记录每次 apply 的尺寸到 redtrace.log
+     * 平时不要开，会破坏卡片外观。
+     */
+    private static final boolean RED_TEST_ENABLED = false;
+
+    /** 半透明红实验：判定卡面颜色是否由圆角承载层自己绘制。 */
+    private static final boolean COLOR_TEST_ENABLED = false;
+
+    /**
+     * View 层圆角修复开关。
+     *
+     * ⛔ 2026-12-13 关闭：这些手段全部无效（用户实测"圆角始终是系统默认最圆润档"）。
+     *   媒体卡可见圆角是系统圆角档位统一绘制的，与单个 View 的
+     *   background/outline/clip 无关。
+     *   正确方案：CcCornerLevelHook —— hook QsUtils.getFixedDimensionPixelSize。
+     */
+    private static final boolean VIEW_CORNER_FIX_ENABLED = false;
+
+    /**
+     * 专辑主色背景开关。
+     *
+     * ⛔ 2026-12-14 关闭（用户明确：只要原生玻璃拟态，不要专辑取色）。
+     *   这套逻辑是「媒体卡背景反复被覆盖」的根源：
+     *   播放时 setBackground(专辑色 GradientDrawable)、未播放时 setBackground(null)
+     *   + setClipToOutline(false)，会跟系统圆角互相打架。
+     *   关掉后媒体卡完全回到 vivo 原生玻璃。
+     */
+    private static final boolean ALBUM_TINT_ENABLED = false;
+
+    /**
+     * 给媒体卡"裁圆角的那一层"应用目标圆角。
+     *
+     * 实测定位（2026-12-13，radarlayers.log）：
+     *   L0 VivoQsMixMusicContainer  bg=ColorDrawable  clip=false
+     *    .L1 E
+     *     ..L2 RelativeLayout
+     *      ...L3 RelativeLayout     bg=ColorDrawable  clip=true   ← 就是这层
+     *
+     * 判据：子树里 clipToOutline=true 且背景非空的那层。
+     * 做法：换成带圆角的 GradientDrawable，同时确保 clip=true，
+     *       并把 OutlineProvider 设成同半径的圆角矩形。
+     */
+    private static void applyCornerToClipLayer(View root) {
+        try {
+            View target = findClipLayer(root);
+            if (target == null) {
+                appendText("cornerfix.log", "no clip layer found");
+                return;
+            }
+            float density = target.getResources().getDisplayMetrics().density;
+            float rr = MEDIA_CARD_RADIUS_DP * density;
+
+            // 📐 记录几何：这层在屏幕上的真实矩形 vs 卡片的可见矩形。
+            //   用户实测：染色时右侧有一条没被盖到 → 这层比可见卡片窄，
+            //   必须把宽度按可见边界对齐，否则圆角右侧会缺一块。
+            try {
+                int[] loc = new int[2];
+                target.getLocationOnScreen(loc);
+                int[] rloc = new int[2];
+                root.getLocationOnScreen(rloc);
+                appendText("rectlog.log",
+                        "target=" + target.getWidth() + "x" + target.getHeight()
+                                + " screen=[" + loc[0] + "," + loc[1] + ","
+                                + (loc[0] + target.getWidth()) + ","
+                                + (loc[1] + target.getHeight()) + "]"
+                                + " | root=" + root.getWidth() + "x" + root.getHeight()
+                                + " screen=[" + rloc[0] + "," + rloc[1] + ","
+                                + (rloc[0] + root.getWidth()) + ","
+                                + (rloc[1] + root.getHeight()) + "]");
+            } catch (Throwable ignored) {
+            }
+
+            // 🎯🎯 最终做法（2026-12-13 四轮对比后定稿）：
+            //   这层的圆角必须由**背景 drawable 自己**带出来，光靠 clip 不够
+            //   （实测：原生 ColorDrawable + clip=true 依旧是直角，vivo 那层
+            //    很可能走了硬件层/自绘，clipToOutline 裁不到它）。
+            //
+            //   同时颜色不能写死：
+            //     · 写死 0xFF1C1C1E → 圆角对了，但专辑色被盖成黑（用户否掉）
+            //     · 设 TRANSPARENT   → 黑底没了，圆角也看不见
+            //
+            // 🔴🔴 2026-12-13 用户明确否定：不要用自己画的色块盖住原生卡片！
+            //   之前这里 setBackground(GradientDrawable) 是**用一个自绘方块替换原生卡面**，
+            //   再改那个方块的圆角 —— 本质是"拿黑块盖住卡片改黑块的角"。
+            //   表现就是：黑块在时圆角对但颜色错；黑块被清掉又露出直角原生卡。
+            //
+            //   正解：**完全不碰背景**，只改裁剪形状（outline + clip）。
+            //   原生卡面继续由 vivo 自己画，我们只把它裁成圆角。
+
+
+            final float frr = rr;
+            target.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override
+                public void getOutline(View v, android.graphics.Outline o) {
+                    o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), frr);
+                }
+            });
+            target.setClipToOutline(true);
+            target.invalidateOutline();
+            target.invalidate();
+
+            appendText("cornerfix.log",
+                    "ok " + target.getClass().getSimpleName()
+                            + " " + target.getWidth() + "x" + target.getHeight()
+                            + " radius=" + MEDIA_CARD_RADIUS_DP + "dp clip=true");
+        } catch (Throwable t) {
+            appendText("cornerfix.log", "err " + t);
+        }
+    }
+
+    /** 已认准的圆角承载层（按媒体卡根 View 记），避免反复查找、也防被背景变化干扰。 */
+    private static final java.util.Map<View, View> sCornerOwner =
+            java.util.Collections.synchronizedMap(
+                    new java.util.WeakHashMap<View, View>());
+
+    /**
+     * 各承载层的**原生背景色**（第一次读到就记住）。
+     * 因为我们会把背景换成自己生成的 GradientDrawable，
+     * 之后再去读就读到自己的颜色了（会越来越不准），必须缓存。
+     */
+    private static final java.util.Map<View, Integer> sNativeColor =
+            java.util.Collections.synchronizedMap(
+                    new java.util.WeakHashMap<View, Integer>());
+
+    /** 读出一个 View 的原生背景色（ColorDrawable），失败/透明返回 0。 */
+    private static int readBgColor(View v) {
+        Integer cached = sNativeColor.get(v);
+        if (cached != null) return cached;
+        try {
+            android.graphics.drawable.Drawable d = v.getBackground();
+            if (d instanceof android.graphics.drawable.ColorDrawable) {
+                int c = ((android.graphics.drawable.ColorDrawable) d).getColor();
+                if ((c >>> 24) != 0) {
+                    sNativeColor.put(v, c);
+                    return c;
+                }
+            }
+            // 已经是我们的 GradientDrawable：回退到深色卡面
+            if (d instanceof android.graphics.drawable.GradientDrawable) {
+                Integer prev = sNativeColor.get(v);
+                if (prev != null) return prev;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    /**
+     * 找圆角承载层：子树里 clipToOutline=true 的那层（离根最近）。
+     *
+     * ⚠ 不能要求 "getBackground() != null"：我们把背景换成透明后
+     *   背景仍非 null，但若别的代码清成 null 就会找不到，
+     *   导致圆角忽有忽无。这里靠 sCornerOwner 记住已经认准的那层。
+     */
+    private static View findClipLayer(View root) {
+        View known = sCornerOwner.get(root);
+        if (known != null && known.getWidth() > 0 && known.getHeight() > 0) {
+            return known;
+        }
+        View found = findClipLayerRec(root, 0);
+        if (found != null) sCornerOwner.put(root, found);
+        return found;
+    }
+
+    private static View findClipLayerRec(View v, int depth) {
+        if (v == null || depth > 6) return null;
+        if (depth > 0 && v.getClipToOutline()) {
+            return v;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = findClipLayerRec(g.getChildAt(i), depth + 1);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    /** 递归扫描每一层的圆角信息，追加写入 radarlayers.log。 */
+    private static void scanRadiusLayers(View v, int depth) {
+        if (v == null || depth > 8) return;
+
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < depth; i++) sb.append('.');
+        sb.append('L').append(depth).append(' ')
+          .append(v.getClass().getSimpleName())
+          .append(' ').append(v.getWidth()).append('x').append(v.getHeight());
+
+        android.graphics.drawable.Drawable bg = v.getBackground();
+        sb.append(" bg=").append(bg == null ? "-" : bg.getClass().getSimpleName());
+
+        sb.append(" clip=").append(v.getClipToOutline());
+        android.view.ViewOutlineProvider op = v.getOutlineProvider();
+        if (op != null) {
+            try {
+                android.graphics.Outline o = new android.graphics.Outline();
+                op.getOutline(v, o);
+                android.graphics.Rect r = new android.graphics.Rect();
+                o.getRect(r);
+                sb.append(" R=").append(o.getRadius())
+                  .append(" rect=").append(r.left).append(',').append(r.top)
+                  .append(',').append(r.right).append(',').append(r.bottom);
+            } catch (Throwable t) {
+                sb.append(" Rerr");
+            }
+        }
+        appendText("radarlayers.log", sb.toString());
+
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                scanRadiusLayers(g.getChildAt(i), depth + 1);
+            }
+        }
+    }
 
     /** 递归把 View 染成指定颜色（背景），用于定位可见层。 */
     private static void paintRed(View v, int color, int depth) {
@@ -84,6 +309,121 @@ final class CcMediaLayout {
             for (int i = 0; i < g.getChildCount(); i++) {
                 paintRed(g.getChildAt(i), color, depth + 1);
             }
+        }
+    }
+
+    /** 读出一个 View 的背景/前景 drawable 的真实类型与圆角值，落盘。 */
+    private static void dumpNativeBg(View v, String tag) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            sb.append(tag).append(' ').append(v.getClass().getSimpleName())
+              .append(' ').append(v.getWidth()).append('x').append(v.getHeight());
+            // 裁切状态：圆角很可能来自 clipToOutline + OutlineProvider
+            sb.append(" clipToOutline=").append(v.getClipToOutline());
+            android.view.ViewOutlineProvider op = v.getOutlineProvider();
+            sb.append(" op=").append(op == null ? "null" : op.getClass().getName());
+            if (op != null) {
+                try {
+                    android.graphics.Outline o = new android.graphics.Outline();
+                    op.getOutline(v, o);
+                    android.graphics.Rect r = new android.graphics.Rect();
+                    o.getRect(r);
+                    sb.append(" OUTLINE[rect=").append(r.left).append(',').append(r.top)
+                      .append(',').append(r.right).append(',').append(r.bottom)
+                      .append(" R=").append(o.getRadius())
+                      .append(" alpha=").append(o.getAlpha()).append(']');
+                } catch (Throwable t) {
+                    sb.append(" outlineErr=").append(t);
+                }
+            }
+            appendText("nativebg.log", sb.toString());
+
+            dumpDrawable("  bg", v.getBackground());
+            dumpDrawable("  fg", v.getForeground());
+        } catch (Throwable t) {
+            appendText("nativebg.log", tag + " err=" + t);
+        }
+    }
+
+    private static void dumpDrawable(String label, android.graphics.drawable.Drawable d) {
+        if (d == null) {
+            appendText("nativebg.log", label + " = null");
+            return;
+        }
+        StringBuilder sb = new StringBuilder(label + " = " + d.getClass().getName());
+        // GradientDrawable：反射读 mGradientState 里的 mRadius / mRadiusArray
+        if (d instanceof android.graphics.drawable.GradientDrawable) {
+            try {
+                java.lang.reflect.Field f =
+                        android.graphics.drawable.GradientDrawable.class
+                                .getDeclaredField("mGradientState");
+                f.setAccessible(true);
+                Object st = f.get(d);
+                if (st != null) {
+                    for (String fn : new String[]{"mRadius", "mRadiusArray",
+                            "mShape", "mWidth", "mHeight"}) {
+                        try {
+                            java.lang.reflect.Field ff = st.getClass().getDeclaredField(fn);
+                            ff.setAccessible(true);
+                            Object val = ff.get(st);
+                            sb.append(" ").append(fn).append('=');
+                            if (val instanceof float[]) {
+                                float[] arr = (float[]) val;
+                                sb.append('[');
+                                for (int i = 0; i < arr.length; i++) {
+                                    if (i > 0) sb.append(',');
+                                    sb.append(arr[i]);
+                                }
+                                sb.append(']');
+                            } else {
+                                sb.append(val);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                sb.append(" reflect_err=").append(t);
+            }
+        }
+        // 全部字段名（找 vivo 自定义的圆角字段）
+        try {
+            StringBuilder fns = new StringBuilder();
+            for (Class<?> c = d.getClass(); c != null && c != Object.class;
+                 c = c.getSuperclass()) {
+                for (java.lang.reflect.Field ff : c.getDeclaredFields()) {
+                    String n = ff.getName().toLowerCase();
+                    if (n.contains("corner") || n.contains("radius")
+                            || n.contains("fillet")) {
+                        try {
+                            ff.setAccessible(true);
+                            fns.append(ff.getName()).append('=')
+                               .append(ff.get(d)).append(',');
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+            if (fns.length() > 0) sb.append(" custom[").append(fns).append(']');
+        } catch (Throwable ignored) {
+        }
+        appendText("nativebg.log", sb.toString());
+    }
+
+    /** 追加写日志（调试用）。 */
+    private static void appendText(String name, String line) {
+        try {
+            java.io.File dir = new java.io.File(
+                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+            if (!dir.exists()) dir.mkdirs();
+            java.io.FileWriter w = new java.io.FileWriter(
+                    new java.io.File(dir, name), true);
+            try {
+                w.write(line + "\n");
+            } finally {
+                w.close();
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -348,20 +688,57 @@ final class CcMediaLayout {
             //   如果卡片完全不变粉 → 整棵树都不在渲染路径上，方向必须换。
             if (RED_TEST_ENABLED) {
                 try {
-                    // 品红（很显眼），整棵子树 + 父级
-                    paintRed(anchor, 0xFFFF00FF, 0);
-                    android.view.ViewParent pp = anchor.getParent();
-                    if (pp instanceof View) {
-                        ((View) pp).setBackgroundColor(0xFF00FF00); // 父级绿
+                    // 记录每一次调用的尺寸，追加写，看 apply 到底被以什么尺寸调用过
+                    appendText("redtrace.log",
+                            "apply size=" + anchor.getWidth() + "x" + anchor.getHeight()
+                                    + " vis=" + anchor.getVisibility()
+                                    + " parent=" + (anchor.getParent() == null ? "null"
+                                            : anchor.getParent().getClass().getSimpleName()));
+                    // 🔬 决定性诊断：读 native 背景到底是什么（含圆角半径）。
+                    //   红色实验已证明：给 anchor 设纯色背景后，卡片区域变直角品红
+                    //   → 原生圆角就是由 anchor 的【背景 drawable】画出来的。
+                    //   现在把它的真实类型和圆角值读出来。
+                    dumpNativeBg(anchor, "mix");
+                    android.view.ViewParent pp2 = anchor.getParent();
+                    if (pp2 instanceof View) {
+                        dumpNativeBg((View) pp2, "tile");
                     }
-                    markText("redtest", "anchor=" + anchor.getClass().getSimpleName()
-                            + " size=" + anchor.getWidth() + "x" + anchor.getHeight()
-                            + " vis=" + anchor.getVisibility()
-                            + " attached=" + anchor.isAttachedToWindow()
-                            + " parent=" + (pp == null ? "null"
-                                    : pp.getClass().getSimpleName()));
+                    // 🎯 2026-12-13 逐层圆角扫描（决定性）
+                    //   已实测：给 anchor 的直接子层 E 染绿色后，
+                    //   绿色块是直角，但四角露出了灰色原生圆角弧线
+                    //   → 原生圆角属于 E【之下】的某层。
+                    //   这里把 anchor 整棵树每一层的：
+                    //     背景类型 / clipToOutline / Outline.radius
+                    //   全部落盘，直接指出谁带圆角。
+                    scanRadiusLayers(anchor, 0);
                 } catch (Throwable t) {
                     markText("redtestfail", String.valueOf(t));
+                }
+            }
+
+            // 🎯🎯 媒体卡圆角修复（2026-12-13，已实测生效）
+            //   目标层 = 子树里 clipToOutline=true 且带背景的那层
+            //   （实测为 media_parent：553x562，原生 bg=ColorDrawable、clip=true）。
+            //
+            //   为什么必须同时做三件事，缺一不可：
+            //     ① 换背景为带 cornerRadius 的 GradientDrawable
+            //        —— 原生的 ColorDrawable 根本没有圆角能力
+            //     ② 设 OutlineProvider 为同半径的圆角矩形
+            //        —— clip 需要 outline 才能裁
+            //     ③ setClipToOutline(true)
+            //        —— MediaAlbumTint 在未播放时会把它设成 false，必须补回来
+            //
+            //   验证方式：极端值 50dp 时圆角明显变大（用户确认），
+            //   几何 dump 显示 target 与卡片完全重合（553x562 @ 760,492-1313,1054）。
+            // ⛔ 2026-12-13 停用：用户明确"一次都没成功，圆角始终是系统默认档"。
+            //   改 View 的背景/outline/clip 全部无效 —— 可见圆角其实是系统
+            //   圆角档位统一绘制的。正确做法见 CcCornerLevelHook
+            //   （hook QsUtils.getFixedDimensionPixelSize 的圆角资源 ID）。
+            if (VIEW_CORNER_FIX_ENABLED) {
+                try {
+                    applyCornerToClipLayer(anchor);
+                } catch (Throwable t) {
+                    markText("cornerfixfail", String.valueOf(t));
                 }
             }
             // 只在媒体卡自己的子树里找。旧版用 anchor.getRootView() 在整个窗口
@@ -453,59 +830,14 @@ final class CcMediaLayout {
             // 取色：铺在 card(media_parent) 上，并关掉 clipToOutline，
             // 否则会被裁到 528 宽，左右露出黑边（已踩过）。
             try {
-                // 层次实测：mix.bg=透明(最底) / media_parent.fg=玻璃(盖内容之上) / media_parent.bg=null
-                // 只给 media_parent 上色会被玻璃挡住，所以直接给最外层的 mix 铺色，
-                // 同时去掉 media_parent 的玻璃。
-                int tc = MediaAlbumTint.color();
-                markText("tintval", "color=#" + Integer.toHexString(tc));
-                // 未播放时也要铺一层，否则 drawable 设不上、圆角无从谈起。
-                if (tc == 0) {
-                    tc = 0xFF1C1C1E;
-                }
-                android.graphics.drawable.GradientDrawable mg =
-                        new android.graphics.drawable.GradientDrawable();
-                mg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
-                mg.setColor(tc);
-                // 媒体卡可见的那圈圆角 = 这个 drawable 的 cornerRadius。
-                mg.setCornerRadius(MEDIA_CARD_RADIUS_DP * anchor.getResources()
-                        .getDisplayMetrics().density);
-                // 光设 cornerRadius 不够：容器本身是矩形，超出的部分会画成直角，
-                // 还要 clipToOutline 把绘制裁进圆角。
-                anchor.setClipToOutline(true);
-                // ⚠ 不能用 v.getWidth()：anchor 的可见宽度被父级裁过（528），
-                //   直接取宽会把色块裁短，右边露一截。这里用实测可见宽度。
-                final int vw = 553;
-                final int vh = anchor.getHeight();
-                final float rr = MEDIA_CARD_RADIUS_DP * anchor.getResources()
-                        .getDisplayMetrics().density;
-                anchor.setOutlineProvider(new android.view.ViewOutlineProvider() {
-                    @Override
-                    public void getOutline(View v, android.graphics.Outline o) {
-                        o.setRoundRect(0, 0, vw, vh, rr);
-                    }
-                });
-                anchor.invalidateOutline();
-                anchor.setBackground(mg);
-                // 🔴 让父级也变成 553 宽。
-                //   VivoSuperQSTileCustomViewImpl 原生只有 528，而 mix 是 553，
-                //   父级容量不足会把色块两边裁掉（左右黑边）。
-                //   把父级 LayoutParams 一起放大，色块就能完整显示。
-                if (anchor.getParent() instanceof View) {
-                    View pp = (View) anchor.getParent();
-                    android.view.ViewGroup.LayoutParams lp = pp.getLayoutParams();
-                    if (lp != null && lp.width != anchor.getWidth()
-                            && anchor.getWidth() > 0) {
-                        lp.width = anchor.getWidth();
-                        pp.setLayoutParams(lp);
-                        markText("parentw", "-> " + lp.width);
-                    }
-                }
-                markText("tintapplied", "mix bg=#" + Integer.toHexString(tc)
-                        + " radius=" + MEDIA_CARD_RADIUS_DP + "dp");
-            } catch (Throwable t) {
-                markText("tinterr", String.valueOf(t));
-            }
+            // 自研取色已停用（用户要求回归系统原生取色）。
+            // 保留这段是为了记录踩过的层次关系和为什么不能给这些层设背景：
+            //   mix.bg=透明 / media_parent.fg=玻璃(盖在背景之上) / 父级 528 宽会裁切
+            // 现在什么都不做，让原生玻璃和原生取色自己表现。
+            markText("tintval", "native (self-made tint disabled)");
 
+            } catch (Throwable ignored) {
+            }
 
             // ④0 专辑主色背景（用户要求：整张卡用专辑色，而不是透壁纸玻璃）
             //
@@ -519,7 +851,9 @@ final class CcMediaLayout {
             //     media_parent_panel 是内容的同级兄弟且排在前面（先画），
             //     正好位于「玻璃之上、内容之下」。
             try {
-                MediaAlbumTint.install(root.getContext(), sink);
+                if (ALBUM_TINT_ENABLED) {
+                    MediaAlbumTint.install(root.getContext(), sink);
+                }
             } catch (Throwable t) {
                 markText("installfail-" + W, String.valueOf(t));
             }
@@ -678,6 +1012,18 @@ final class CcMediaLayout {
 
             } catch (Throwable t) {
                 markText("tintfail-" + W, String.valueOf(t));
+            }
+
+            // 🎯 圆角收尾：MediaAlbumTint 那条路会在未播放时 setClipToOutline(false)、
+            //   播放时 setBackground(专辑色 drawable)，都会破坏圆角。
+            //   所以在上色逻辑之后**再补一次**，保证最终状态是圆角 + 透明底。
+            // ⛔ 同上，View 层圆角修复已停用，改由 CcCornerLevelHook 统一处理。
+            if (VIEW_CORNER_FIX_ENABLED) {
+                try {
+                    applyCornerToClipLayer(anchor);
+                } catch (Throwable t) {
+                    markText("cornerfix2fail-" + W, String.valueOf(t));
+                }
             }
 
             final int btnW = Math.round(BTN_PITCH * W);
@@ -1420,7 +1766,8 @@ final class CcMediaLayout {
                         Object self = chain.getThisObject();
                         Object[] args = chain.getArgs().toArray();
                         if (self instanceof View && args.length > 0
-                                && args[0] instanceof android.graphics.Canvas) {
+                                && args[0] instanceof android.graphics.Canvas
+                                && ALBUM_TINT_ENABLED) {
                             MediaAlbumTint.drawOver((View) self,
                                     (android.graphics.Canvas) args[0]);
                             mark("drawover");

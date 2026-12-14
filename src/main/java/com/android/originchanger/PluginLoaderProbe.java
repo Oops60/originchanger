@@ -378,6 +378,49 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcTileRoundness install failed: " + t);
         }
+        // 🎯 媒体卡圆角（2026-12-13 最终方案）：直接改系统圆角档位的取值。
+        //   链路：VivoColorAndCornerPicker.getTileClipRadiusValue()
+        //         → QsUtils.getFixedDimensionPixelSize(4 个圆角资源 ID)
+        //   媒体卡可见圆角就是这里返回的值，改 View 一律无效。
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcCornerLevelHook.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcCornerLevelHook install failed: " + t);
+        }
+        // 🎯 控制中心圆角（2026-12-14 定稿方案）：hook VivoEffectHelper.resizePath(FFFFFF)。
+        //   实测证明所有组件圆角本来就是 124px(31dp)，两张卡"看着不一样"是尺寸错觉。
+        //   resizePath 的 p5/p6 是 per-View 的真实半径，改这里最安全、最精确。
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcResizePathHook.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcResizePathHook install failed: " + t);
+        }
+        // ⛔ 2026-12-14 关闭：实测 **媒体卡被波及**（用户反馈又变回大圆角）。
+        //   原因是 isOneOfTwoCards() 靠父链类名判断，而媒体卡 VivoEffectHelper.mView
+        //   并不在这条父链上 → 被误判为"其它组件"，圆角被强改成 40dp。
+        //   在能可靠区分"两张卡"之前不要再开。
+        // try {
+        //     XposedInterface api = sXposed;
+        //     if (api != null) {
+        //         CcOtherTilesRadius.install(api, cl, ...);
+        //     }
+        // } catch (Throwable t) { ... }
         // 控制中心组件合理放大：hook 系统 QsUtils.getFixedDimensionPixelSize 等比放大
         try {
             XposedInterface api = sXposed;

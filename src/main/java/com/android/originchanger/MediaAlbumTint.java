@@ -275,7 +275,7 @@ final class MediaAlbumTint {
         return sColor;
     }
 
-    private static final boolean NATIVE_COLOR_ONLY = false;
+    private static final boolean NATIVE_COLOR_ONLY = true;
 
     /**
      * 把专辑色铺到卡片上（铺在玻璃容器后面）。
@@ -296,6 +296,8 @@ final class MediaAlbumTint {
         if (c == 0) {
             // 没在播放/取不到封面：恢复原生玻璃，清掉我铺的颜色。
             card.setBackground(null);
+            // 容器上我铺的圆角色块也要清掉，否则停播后残留上一首的颜色。
+            card.setClipToOutline(false);
             dlog("applyTo clear (c=0)");
             return;
         }
