@@ -53,10 +53,18 @@ final class CcResizePathHook {
     /**
      * 目标圆角（dp）。
      *
-     * 28dp：用户确认的目标值（两张大卡都显示 28dp）。
-     * 31dp（124px）是系统原始值。
+     * ⛔ 2026-12-14 停用：实测 resizePath 只覆盖「路径已生成」的组件，
+     *   滑条（custom=124, useTile=false）和路径为空的组件绕过了它，
+     *   导致**改得不统一**（用户反馈"其它组件还不是最大的"）。
+     *
+     * 正确入口见 CcTileRadiusHook：所有组件的半径实际都来自
+     * VivoEffectHelper.tileRadius（实测全部 = 124），
+     * 且 useTile=true 时优先使用它。
      */
     private static final float TARGET_DP = 28f;
+
+    /** 本 hook 是否生效。false = 完全不介入。 */
+    private static final boolean ENABLED = false;
 
     /** 是否只在两张"大卡"上生效（553x562 媒体卡 / 535x540 连接区）。 */
     private static final boolean ONLY_BIG_CARDS = false;
@@ -114,6 +122,7 @@ final class CcResizePathHook {
 
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final CcBigCardCorner.LogSink sink) {
+        if (!ENABLED) return;
         if (xposed == null || pluginCl == null) return;
         try {
             Class<?> helper = Class.forName(CLS_HELPER, false, pluginCl);

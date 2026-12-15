@@ -395,13 +395,13 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcCornerLevelHook install failed: " + t);
         }
-        // 🎯 控制中心圆角（2026-12-14 定稿方案）：hook VivoEffectHelper.resizePath(FFFFFF)。
-        //   实测证明所有组件圆角本来就是 124px(31dp)，两张卡"看着不一样"是尺寸错觉。
-        //   resizePath 的 p5/p6 是 per-View 的真实半径，改这里最安全、最精确。
+        // 🎨 隐藏控制中心媒体卡的「空态音符」占位图（保留真实专辑封面）
+        //   实证：siv_cover_img 的占位图是 ic_cover_default（VectorDrawable），
+        //   真实封面走 setImageBitmap（BitmapDrawable）→ 可精确区分。
         try {
             XposedInterface api = sXposed;
             if (api != null) {
-                CcResizePathHook.install(api, cl, new CcBigCardCorner.LogSink() {
+                CcMediaCoverHide.install(api, cl, new CcBigCardCorner.LogSink() {
                     @Override
                     public void log(int priority, String tag, String msg) {
                         use.log(priority, tag, msg);
@@ -409,7 +409,267 @@ final class PluginLoaderProbe {
                 });
             }
         } catch (Throwable t) {
-            use.log(Log.WARN, TAG, "CcResizePathHook install failed: " + t);
+            use.log(Log.WARN, TAG, "CcMediaCoverHide install failed: " + t);
+        }
+        // 🎯 连接区圆角 —— hook VivoEffectHelper.resizePath(FFFFFF)
+        //   探针已确证：连接组所有层 clip=false，provider 默认 ⇒ 不走 Outline，
+        //   可见圆角来自 VivoEffectHelper 的 canvas clipPath。
+        //   所以直接改 resizePath 的 radiusX/radiusY 参数。
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcConnectRadius.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcConnectRadius install failed: " + t);
+        }
+        // ⏸ CcConnectProbe 停用（已确证：连接组所有层 clip=false、provider 默认，
+        //   圆角来自 VivoEffectHelper 的 canvas clipPath，见 CcConnectRadius）
+        if (false) {
+            try {
+                XposedInterface api = sXposed;
+                if (api != null) {
+                    CcConnectProbe.install(api, cl, new CcBigCardCorner.LogSink() {
+                        @Override
+                        public void log(int priority, String tag, String msg) {
+                            use.log(priority, tag, msg);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                use.log(Log.WARN, TAG, "CcConnectProbe install failed: " + t);
+            }
+        }
+        // 🎯 媒体卡圆角 —— 第 8 版：在数据源头 getTileClipRadiusValue() 按栈区分
+        //
+        //   前 7 版实测规律（血泪）：
+        //     · 事后改 Outline（换 provider/toggle clip/切图层）→ 屏幕不变
+        //     · View.draw 里 clipPath → 无效
+        //     · View.draw 里填色 → **有效**（红色方块出现在四角，证明位置对）
+        //     · View.draw 里 CLEAR → 挖黑洞（卡片不在这个 canvas 图层）
+        //   ⇒ 事后修改这条路是死的，必须在**创建时**把半径给对。
+        //
+        //   数据链路（已确证）：
+        //     VivoQuickSettingsControllerEx:966  r = qs.getTileClipRadiusValue()
+        //     VivoQuickSettingsControllerEx:974/979  notifySystemFilletChanged(module, r)
+        //       → CCMUiPlugin.systemFilletChanged → j2.B.p(r)
+        //         → setOutlineProvider(new c(0, r))
+        //
+        //   本版 hook getTileClipRadiusValue()，用调用栈判定只在媒体卡路径返回目标值。
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcMediaFilletValue.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcMediaFilletValue install failed: " + t);
+        }
+        // 二级页面圆角：hook getSecondPageRadiusValue()，使其与媒体卡一致（28dp）。
+        // 二级页面原默认 32dp（vivo_qs_radius_xl_default），与控制中心 28dp 不一致导致动画突兀。
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcSecondPageRadius.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcSecondPageRadius install failed: " + t);
+        }
+        // 下拉控制中心「整体拉伸回弹」幅度加强：只改 moveMaxDistance/layoutMoveMaxValue，
+        // 保留 widthScale/heightScale（表现比例）不变。
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                // 控制中心整体拉伸：LiquidSpringHelper（真正机制），dragScaleY 极端值验证
+                CcLiquidSpringStrengthen.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcLiquidSpringStrengthen install failed: " + t);
+        }
+        // ⏸ CcMediaOutlineHook 停用（事后改 outline 一律无效，已实测多次）
+        if (false) {
+            try {
+                XposedInterface api = sXposed;
+                if (api != null) {
+                    CcMediaOutlineHook.install(api, cl, new CcBigCardCorner.LogSink() {
+                        @Override
+                        public void log(int priority, String tag, String msg) {
+                            use.log(priority, tag, msg);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                use.log(Log.WARN, TAG, "CcMediaOutlineHook install failed: " + t);
+            }
+        }
+        // ⏸ CcMediaClipRedraw 停用（CLEAR 挖洞会污染背景，drawPath 效果不可靠）
+        if (false) {
+            try {
+                XposedInterface api = sXposed;
+                if (api != null) {
+                    CcMediaClipRedraw.install(api, cl, new CcBigCardCorner.LogSink() {
+                        @Override
+                        public void log(int priority, String tag, String msg) {
+                            use.log(priority, tag, msg);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                use.log(Log.WARN, TAG, "CcMediaClipRedraw install failed: " + t);
+            }
+        }
+        // ⏸ CcMediaTintProbe 停用（上色验证已完成，结论已记录）
+        if (false) {
+            try {
+                XposedInterface api = sXposed;
+                if (api != null) {
+                    CcMediaTintProbe.install(api, cl, new CcBigCardCorner.LogSink() {
+                        @Override
+                        public void log(int priority, String tag, String msg) {
+                            use.log(priority, tag, msg);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                use.log(Log.WARN, TAG, "CcMediaTintProbe install failed: " + t);
+            }
+        }
+        // ⏸ CcMediaOutlineHook 暂时停用，先做上色验证
+        if (false) {
+            try {
+                XposedInterface api = sXposed;
+                if (api != null) {
+                    CcMediaOutlineHook.install(api, cl, new CcBigCardCorner.LogSink() {
+                        @Override
+                        public void log(int priority, String tag, String msg) {
+                            use.log(priority, tag, msg);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                use.log(Log.WARN, TAG, "CcMediaOutlineHook install failed: " + t);
+            }
+        }
+        // ⛔ CcMediaG2Radius 已停用（2026-12-15）：hook d.e 改 radius，
+        //   orig=124.0->4.0 传进去了但屏幕不变 —— 绘制期改动被 RenderNode 缓存吃掉。
+        if (false) {
+            try {
+                XposedInterface api = sXposed;
+                if (api != null) {
+                    CcMediaG2Radius.install(api, cl, new CcBigCardCorner.LogSink() {
+                        @Override
+                        public void log(int priority, String tag, String msg) {
+                            use.log(priority, tag, msg);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                use.log(Log.WARN, TAG, "CcMediaG2Radius install failed: " + t);
+            }
+        }
+        // ⛔ CcMediaCardClip 已停用（2026-12-15）：Canvas 裁剪对硬件层无效。
+        if (false) {
+            try {
+                XposedInterface api = sXposed;
+                if (api != null) {
+                    CcMediaCardClip.install(api, cl, new CcBigCardCorner.LogSink() {
+                        @Override
+                        public void log(int priority, String tag, String msg) {
+                            use.log(priority, tag, msg);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                use.log(Log.WARN, TAG, "CcMediaCardClip install failed: " + t);
+            }
+        }
+        // ⛔ CcMediaFilletSource 已停用（2026-12-15）：
+        //   hook VivoMixMusicPluginManager.notifySystemFilletChanged 的思路是对的，
+        //   但 SystemUI 的 ClassLoader 在模块加载期不可见，重试 48 次仍
+        //   ClassNotFoundException → 这条路走不通。
+        //   已被上面的 CcMediaCardClip 取代。代码保留备查。
+        if (false) {
+            try {
+                XposedInterface api = sXposed;
+                if (api != null) {
+                    CcMediaFilletSource.install(api, cl, new CcBigCardCorner.LogSink() {
+                        @Override
+                        public void log(int priority, String tag, String msg) {
+                            use.log(priority, tag, msg);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                use.log(Log.WARN, TAG, "CcMediaFilletSource install failed: " + t);
+            }
+        }
+        // ⛔ CcMediaOutlineHook 已停用（2026-12-15）：
+        //   包装 media_parent 的 OutlineProvider，日志确认执行了 124.0 -> 112.0，
+        //   但屏幕不变 —— HWUI 缓存了 RenderNode，改得太晚。
+        //   已被上面的 CcMediaFilletSource 取代。代码保留备查。
+        // try { CcMediaOutlineHook.install(...); } catch ...
+        if (false) {
+            try {
+                XposedInterface api = sXposed;
+                if (api != null) {
+                    CcMediaOutlineHook.install(api, cl, new CcBigCardCorner.LogSink() {
+                        @Override
+                        public void log(int priority, String tag, String msg) {
+                            use.log(priority, tag, msg);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                use.log(Log.WARN, TAG, "CcMediaOutlineHook install failed: " + t);
+            }
+        }
+        // 🔬 圆角源头探针：找出媒体卡可见圆角到底是谁画的（只观察）。
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcDrawOriginProbe.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcDrawOriginProbe install failed: " + t);
+        }
+        // ⛔ CcTileRadiusHook 已停用（ENABLED=false）：改了但屏幕不变，
+        //   说明可见圆角不由 VivoEffectHelper 决定。
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcTileRadiusHook.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcTileRadiusHook install failed: " + t);
         }
         // ⛔ 2026-12-14 关闭：实测 **媒体卡被波及**（用户反馈又变回大圆角）。
         //   原因是 isOneOfTwoCards() 靠父链类名判断，而媒体卡 VivoEffectHelper.mView

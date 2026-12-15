@@ -18,6 +18,44 @@
     *;
 }
 
+# ---- 🔴 hook 实现类必须整体保留 ----
+#  这些类的 install() 里只有反射（Class.forName / xposed.hook），
+#  R8 看不到副作用，会把整个类连同字符串常量一起裁掉
+#  → APK 里没有 notifySystemFilletChanged / QS_MERGE_EXPAND 等字符串
+#  → hook 静默不生效（2026-12-15 踩过：CcMediaFilletSource 被裁）
+-keep class com.android.originchanger.PluginLoaderProbe { *; }
+-keep class com.android.originchanger.CcMediaCardClip { *; }
+-keep class com.android.originchanger.CcMediaCardClip$* { *; }
+-keep class com.android.originchanger.CcMediaG2Radius { *; }
+-keep class com.android.originchanger.CcMediaG2Radius$* { *; }
+-keep class com.android.originchanger.CcMediaTintProbe { *; }
+-keep class com.android.originchanger.CcMediaTintProbe$* { *; }
+-keep class com.android.originchanger.CcMediaClipRedraw { *; }
+-keep class com.android.originchanger.CcMediaClipRedraw$* { *; }
+-keep class com.android.originchanger.CcMediaFilletValue { *; }
+-keep class com.android.originchanger.CcMediaFilletValue$* { *; }
+-keep class com.android.originchanger.CcSecondPageRadius { *; }
+-keep class com.android.originchanger.CcSecondPageRadius$* { *; }
+-keep class com.android.originchanger.CcLiquidSpringStrengthen { *; }
+-keep class com.android.originchanger.CcLiquidSpringStrengthen$* { *; }
+-keep class com.android.originchanger.CcSpringbackStrengthen { *; }
+-keep class com.android.originchanger.CcSpringbackStrengthen$* { *; }
+-keep class com.android.originchanger.CcConnectProbe { *; }
+-keep class com.android.originchanger.CcConnectProbe$* { *; }
+-keep class com.android.originchanger.CcConnectRadius { *; }
+-keep class com.android.originchanger.CcConnectRadius$* { *; }
+-keep class com.android.originchanger.CcMediaCoverHide { *; }
+-keep class com.android.originchanger.CcMediaCoverHide$* { *; }
+-keep class com.android.originchanger.CcMediaFilletSource { *; }
+-keep class com.android.originchanger.CcMediaFilletSource$* { *; }
+-keep class com.android.originchanger.CcMediaOutlineHook { *; }
+-keep class com.android.originchanger.CcMediaOutlineHook$* { *; }
+-keep class com.android.originchanger.CcDrawOriginProbe { *; }
+-keep class com.android.originchanger.CcDrawOriginProbe$* { *; }
+-keep class com.android.originchanger.CcBigCardCorner { *; }
+-keep class com.android.originchanger.CcBigCardCorner$* { *; }
+-keep class com.android.originchanger.Safety { *; }
+
 # ---- Compose ----
 -keep class androidx.compose.** { *; }
 -dontwarn androidx.compose.**
