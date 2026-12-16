@@ -1609,6 +1609,13 @@ final class CcMediaLayout {
         //   视觉上就是「轻微跳一下」。给个死区，只有真的跑偏才纠正。
         float txPrev = (cPlay - pitch) - cPrev;
         float txNext = (cPlay + pitch) - cNext;
+        // 🔴🔴 防「往两边钻」：位移不该超过半个节距。
+        //   一旦超过，说明基准（缩放后的视觉中心减去 translationX）已经算错了，
+        //   这时再设下去只会一轮轮把按钮推得更外。宁可不动，回到原生位置。
+        //   这正是「有时候」的表现：动画时长不同，累积到的偏差不同。
+        final float LIMIT = pitch * 0.5f;
+        if (Math.abs(txPrev) > LIMIT) txPrev = 0f;
+        if (Math.abs(txNext) > LIMIT) txNext = 0f;
         final float DEAD = 6f;
         if (Math.abs(txPrev - bp.getTranslationX()) > DEAD) bp.setTranslationX(txPrev);
         if (Math.abs(txNext - bn.getTranslationX()) > DEAD) bn.setTranslationX(txNext);
