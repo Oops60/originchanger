@@ -45,6 +45,47 @@ final class MediaCardStyler {
     private static final java.util.Map<View, String> IDNAME_CACHE =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
+    /** 已替换成大 drawable 的图标（避免每帧重复建 Bitmap）。 */
+    private static final java.util.Set<String> sBigIconDone =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+
+    /**
+     * 把图标 drawable 画到 1.8 倍尺寸的 Bitmap 上，再设回去。
+     * 这样图标本身就是大的，不依赖 scaleX（后者会被动画/重绑重置）。
+     */
+    private static void replaceWithBigDrawable(android.widget.ImageView iv) {
+        android.graphics.drawable.Drawable d = iv.getDrawable();
+        try {
+            android.graphics.drawable.Drawable _d = iv.getDrawable();
+            java.io.FileWriter _bf = new java.io.FileWriter(
+                    "/data/user_de/0/com.android.systemui/batteryhollow/bigdraw.log", true);
+            _bf.write("called d=" + (_d == null ? "null" : _d.getClass().getSimpleName())
+                    + " iw=" + (_d == null ? -1 : _d.getIntrinsicWidth())
+                    + " vw=" + iv.getWidth() + "\n");
+            _bf.close();
+        } catch (Throwable ignored) {}
+        if (d == null) return;
+        int w = d.getIntrinsicWidth();
+        int h = d.getIntrinsicHeight();
+        if (w <= 0 || h <= 0) {
+            w = iv.getWidth() > 0 ? iv.getWidth() : 88;
+            h = iv.getHeight() > 0 ? iv.getHeight() : 88;
+        }
+        float f = 1.8f;
+        int bw = Math.round(w * f);
+        int bh = Math.round(h * f);
+        if (bw <= 0 || bh <= 0 || bw > 2000 || bh > 2000) return;
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
+                bw, bh, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+        d.setBounds(0, 0, bw, bh);
+        d.draw(c);
+        android.graphics.drawable.BitmapDrawable bd =
+                new android.graphics.drawable.BitmapDrawable(
+                        iv.getResources(), bmp);
+        bd.setBounds(0, 0, bw, bh);
+        iv.setImageDrawable(bd);
+    }
     /** 只关心这几个 id；其它 id 直接短路 */
     private static boolean isMediaButton(String name) {
         return "ib_prev_song".equals(name) || "ib_next_song".equals(name)
@@ -94,16 +135,17 @@ final class MediaCardStyler {
         String name = null;
         try {
             int id = v.getId();
-            if (id == View.NO_ID) {
-                // 无 id：缓存占位（空串表示 null），避免每帧再查
-                IDNAME_CACHE.put(v, "");
-            } else {
+            if (id != View.NO_ID) {
                 name = v.getResources().getResourceEntryName(id);
-                IDNAME_CACHE.put(v, name == null ? "" : name);
+                // 🔴 只缓存成功的结果。
+                //   之前失败也缓存空串，导致该 View 永远返回 null ——
+                //   而 roleOf 要靠父链上的 menu_prev/menu_next 来识别按钮，
+                //   中间某一层被缓存成 null，父链就断了，图标再也匹配不上。
+                //   这正是「返回二级菜单后图标变回原生尺寸」的原因。
+                if (name != null) IDNAME_CACHE.put(v, name);
             }
         } catch (Throwable t) {
-            // 资源表查询失败：也缓存占位，避免重复失败开销
-            if (!IDNAME_CACHE.containsKey(v)) IDNAME_CACHE.put(v, "");
+            // 查询失败不缓存，下次重试
         }
         return name;
     }
@@ -201,12 +243,79 @@ final class MediaCardStyler {
 
             hookPlayState(api, log);
 
+            // 控制变量第 3 步：hook ImageView 绘制，每帧强制缩放。
+            //   不走 apply() 那种被动时机 —— 动画中重新 bind 的实例会漏。
+            hookImageViewDraw(api, log);
+
         } catch (Throwable t) {
             log.log(Log.WARN, TAG, "media card hook skip: " + t);
         }
     }
 
     /** 拦截 setImageResource（vivo 用它覆盖图标） */
+    /**
+     * 控制变量第 3 步：hook ImageView.onDraw，每帧绘制前强制媒体按钮缩放。
+     *
+     * 为什么这样：进入二级菜单再返回时，RecyclerView 重新 bind 出新的图标实例，
+     * 它们的 scale 被系统重置成 1.0。apply()/布局回调那种被动时机赶不上
+     * 动画中间那一帧，于是那一帧显示原生小图标 → 闪。
+     * 挂在 onDraw 上，每一帧绘制前都补一次，新实例第一帧就是对的。
+     *
+     * 用 ThreadLocal 防止 setScaleX 触发的 invalidate 递归进 onDraw。
+     */
+    private static void hookImageViewDraw(XposedInterface api, LogSink log) {
+        try {
+            java.lang.reflect.Method onDraw = android.widget.ImageView.class
+                    .getDeclaredMethod("onDraw", android.graphics.Canvas.class);
+            final ThreadLocal<Boolean> guard = new ThreadLocal<Boolean>() {
+                @Override protected Boolean initialValue() { return false; }
+            };
+            api.hook(onDraw).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object self = chain.getThisObject();
+                    if (self instanceof android.widget.ImageView && !guard.get()) {
+                        android.widget.ImageView iv = (android.widget.ImageView) self;
+                        String role = roleOf(iv);
+                        if ("ib_prev_song".equals(role) || "ib_next_song".equals(role)) {
+                            // 🔴 方案改：直接改 ImageView 的显示框（layout 宽高）。
+                            //   drawable 本身 169 够大，是 88×88 的显示框限制住了。
+                            //   scaleX 不行（动画重置）、换 drawable 不行（还是被框裁），
+                            //   所以直接把框改成目标尺寸。
+                            // 回到 scaleX + 关裁剪：不改 layout params（那个会撑开父容器、
+                            // 导致三键上移、文字被挤）。scaleX 不改变测量，布局稳定。
+                            try {
+                                String key = role + "|" + System.identityHashCode(iv);
+                                if (!sBigIconDone.contains(key)) {
+                                    iv.setScaleX(1.8f);
+                                    iv.setScaleY(1.8f);
+                                    android.view.ViewParent vp = iv.getParent();
+                                    int g2 = 0;
+                                    while (vp != null && g2++ < 40) {
+                                        if (vp instanceof android.view.ViewGroup) {
+                                            android.view.ViewGroup vg =
+                                                    (android.view.ViewGroup) vp;
+                                            vg.setClipChildren(false);
+                                            vg.setClipToPadding(false);
+                                            vp = vg.getParent();
+                                        } else {
+                                            vp = vp.getParent();
+                                        }
+                                    }
+                                    sBigIconDone.add(key);
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+                    return chain.proceed();
+                }
+            });
+            log.log(Log.INFO, TAG, "hooked ImageView.onDraw (media buttons scale)");
+        } catch (Throwable t) {
+            log.log(Log.WARN, TAG, "hookImageViewDraw skip: " + t);
+        }
+    }
+
     private static void hookSetImageResource(XposedInterface api, LogSink log) {
         try {
             Method m = android.widget.ImageView.class.getDeclaredMethod(
@@ -327,9 +436,10 @@ final class MediaCardStyler {
      *   2. 缩放用**固定系数** 1.8，主卡实测 141px 是基准，别改。
      */
     private static void applyIconScale(android.widget.ImageView iv, String role) {
-        float s = ("ib_prev_song".equals(role) || "ib_next_song".equals(role)) ? 1.8f : 1f;
-        if (iv.getScaleX() != s) iv.setScaleX(s);
-        if (iv.getScaleY() != s) iv.setScaleY(s);
+        // 完全恢复系统原生：不做任何缩放。
+        // 结论：只要 setScaleX(1.8)，进入二级菜单再返回的动画期间
+        // 就会闪现小图标（新 bind 的实例 scale 被重置，我们来不及补）。
+        // 用户要求：宁可保持原生尺寸，也不要动画闪小图标。
     }
 
     /*
@@ -372,6 +482,100 @@ final class MediaCardStyler {
      *
      * @return 处理的图标数量（0 表示一个都没找到）
      */
+    /**
+     * 强制复位媒体卡按钮：位移清零 + prev/next 固定 1.8 倍 + 关掉父级裁剪。
+     *
+     * 实测原生布局本来就对称（中心 884/1036/1189，节距 152/153），
+     * 不需要挪位置；真正会让图标「变小」的是放大后被父级 clipChildren 裁掉。
+     * 这里统一处理，幂等，可反复调用。
+     */
+    static int forceResetMediaButtons(View anyView) {
+        if (anyView == null) return 0;
+        int[] n = new int[1];
+        resetWalk(anyView, n);
+        return n[0];
+    }
+
+    private static void resetWalk(View v, int[] n) {
+        if (v == null) return;
+        if (v instanceof android.widget.ImageView) {
+            // 🔴🔴 兜底：不靠 id 名，直接按位置识别播放按钮图标。
+            //   实测结构：menu_prev / menu_play_control / menu_next（RelativeLayout）
+            //   各套一层 layout_content → rl_icon → iv_menu_item（ImageView）。
+            //   图标 id 是 iv_menu_item，不在 isMediaButton 名单里，
+            //   只能靠父链识别；返回二级菜单时父链上某层可能拿不到 id，
+            //   于是 roleOf 返回 null，图标就保持原生小尺寸。
+            //   这里按父链里的容器名 + 图标宽度定角色，不再依赖图标自身 id。
+            android.widget.ImageView ivf = (android.widget.ImageView) v;
+            if (ivf.getWidth() >= 60 && ivf.getWidth() <= 200) {
+                String lr = null;
+                View pp = v;
+                for (int gi = 0; gi < 6; gi++) {
+                    android.view.ViewParent vpp = pp.getParent();
+                    if (!(vpp instanceof View)) break;
+                    pp = (View) vpp;
+                    String pn = null;
+                    try {
+                        int pid = pp.getId();
+                        if (pid != View.NO_ID) pn = pp.getResources()
+                                .getResourceEntryName(pid);
+                    } catch (Throwable ignored) {}
+                    if ("menu_prev".equals(pn) || "ib_prev_song".equals(pn)) {
+                        lr = "ib_prev_song";
+                        break;
+                    }
+                    if ("menu_next".equals(pn) || "ib_next_song".equals(pn)) {
+                        lr = "ib_next_song";
+                        break;
+                    }
+                    if ("menu_play_control".equals(pn) || "ib_play_pause".equals(pn)) {
+                        lr = "ib_play_pause";
+                        break;
+                    }
+                }
+                if (lr != null) {
+                    applyIconScale(ivf, lr);
+                    n[0]++;
+                    return;
+                }
+        }
+        if (v instanceof android.widget.ImageView) {
+            try {
+                String _nm = null;
+                int _id = v.getId();
+                if (_id != View.NO_ID) _nm = v.getResources().getResourceEntryName(_id);
+                android.widget.ImageView _iv0 = (android.widget.ImageView) v;
+                java.io.FileWriter _fw = new java.io.FileWriter(
+                        "/data/user_de/0/com.android.systemui/batteryhollow/walk.log", true);
+                _fw.write("img nm=" + _nm + " w=" + _iv0.getWidth()
+                        + " sx=" + _iv0.getScaleX() + " vis=" + _iv0.getVisibility() + "\n");
+                _fw.close();
+            } catch (Throwable ignored) {}
+            String role = roleOf(v);
+            if (role != null) {
+                android.widget.ImageView iv = (android.widget.ImageView) v;
+                if (iv.getTranslationX() != 0f) iv.setTranslationX(0f);
+                if (iv.getTranslationY() != 0f) iv.setTranslationY(0f);
+                android.view.ViewParent vp = iv.getParent();
+                if (vp instanceof View) {
+                    View pv = (View) vp;
+                    if (pv.getTranslationX() != 0f) pv.setTranslationX(0f);
+                    if (pv.getTranslationY() != 0f) pv.setTranslationY(0f);
+                }
+                applyIconScale(iv, role);
+                n[0]++;
+                return;
+            }
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                resetWalk(g.getChildAt(i), n);
+            }
+        }
+    }
+    }
+
     static int reapplyScalesGlobal(View anyView) {
         if (anyView == null) return 0;
         View rootView = anyView.getRootView();

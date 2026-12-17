@@ -411,6 +411,48 @@ final class CcMediaLayout {
     }
 
     /** 追加写日志（调试用）。 */
+    /**
+     * 🔍 诊断：遍历整棵树，把所有媒体按钮图标（ImageView）的真实状态写出来。
+     * 绕过 IDNAME_CACHE 直接读 id 名，用于确认「动画里那个小图标」到底是谁。
+     */
+    private static void dumpIconTree(View v, int depth, String file) {
+        if (v == null || depth > 40) return;
+        if (v instanceof android.widget.ImageView) {
+            String nm = null;
+            try {
+                int id = v.getId();
+                if (id != View.NO_ID) nm = v.getResources().getResourceEntryName(id);
+            } catch (Throwable ignored) {}
+            String cnm = nm == null ? "" : nm;
+            if (true) {   // 诊断：不过滤，所有 ImageView 都记
+                android.widget.ImageView iv = (android.widget.ImageView) v;
+                StringBuilder sb = new StringBuilder();
+                sb.append(cnm).append(" w=").append(iv.getWidth())
+                  .append(" sx=").append(iv.getScaleX())
+                  .append(" vis=").append(iv.getVisibility())
+                  .append(" alpha=").append(iv.getAlpha());
+                android.view.ViewParent p = iv.getParent();
+                int g = 0;
+                while (p instanceof View && g++ < 5) {
+                    View pv = (View) p;
+                    sb.append(" <-").append(pv.getClass().getSimpleName())
+                      .append("[w=").append(pv.getWidth())
+                      .append(",clip=").append(pv instanceof ViewGroup
+                              ? ((ViewGroup) pv).getClipChildren() : -1)
+                      .append(",sx=").append(pv.getScaleX()).append("]");
+                    p = pv.getParent();
+                }
+                appendText(file, sb.toString());
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                dumpIconTree(vg.getChildAt(i), depth + 1, file);
+            }
+        }
+    }
+
     private static void appendText(String name, String line) {
         try {
             java.io.File dir = new java.io.File(
@@ -536,6 +578,16 @@ final class CcMediaLayout {
                             if (self instanceof View) {
                                 final View v = (View) self;
                                 mark("attached");
+                                // 🔴🔴 关键：必须在绘制前同步补缩放，不能 post。
+                                //   进二级菜单再返回时，RecyclerView 会重新 bind，
+                                //   若 drawable 命中缓存就不再走 setImageDrawable 钩子，
+                                //   图标回到原生尺寸。如果等到 post 才补，
+                                //   第一帧已经按小图标画出来了 —— 那一帧就是用户看到的「一闪而过」。
+                                //   这里直接同步调用，早于绘制，尺寸一次就对。
+                                try {
+                                    MediaCardStyler.forceResetMediaButtons(v.getRootView());
+                                } catch (Throwable ignored) {
+                                }
                                 v.post(new Runnable() {
                                     @Override public void run() { apply(v, sink); }
                                 });
@@ -774,6 +826,20 @@ final class CcMediaLayout {
                             + " cast=" + (findView(root, N_CAST, 0) != null)
                             + " title=" + (findView(root, N_TITLE, 0) != null)
                             + " artist=" + (findView(root, N_ARTIST, 0) != null));
+            // 🔴🔴 缩放必须放在尺寸检查之前，无条件执行。
+            //   返回二级菜单时第一帧 W/H 还是 0，若等下面的检查通过再套，
+            //   那一帧已经按原生小图标画出来了 —— 就是用户看到的「一闪而过」。
+            try {
+                // 🔴 从窗口根按容器名找三个按钮，而不是只看 anchor 子树。
+                //   实测：主卡按钮的图标是 iv_menu_item，挂在
+                //   menu_prev/menu_play_control/menu_next 下面，
+                //   而这三个容器不在 anchor(VivoQsMixMusicContainer) 的子树里，
+                //   所以 forceResetMediaButtons(anchor) 一个都没碰到。
+                int _cnt = MediaCardStyler.forceResetMediaButtons(anchor);
+                appendText("scale.log", "apply cnt=" + _cnt + " W=" + W + " H=" + H
+                        + " anchorW=" + anchor.getWidth());
+            } catch (Throwable ignored) {
+            }
             if (W <= 0 || H <= 0) { mark("nosize"); return; }
 
             // 🔍 圆角雷达（2026-12-13）：量出媒体卡子树里到底谁在裁圆角。
@@ -835,7 +901,53 @@ final class CcMediaLayout {
             //   mix.bg=透明 / media_parent.fg=玻璃(盖在背景之上) / 父级 528 宽会裁切
             // 现在什么都不做，让原生玻璃和原生取色自己表现。
             markText("tintval", "native (self-made tint disabled)");
+            // 🔍 全量树诊断：把每个 prev/next/play ImageView 的真实状态写出来。
+            //   绕过 IDNAME_CACHE，直接读 getId + getResourceEntryName，
+            //   避免「第一次查失败后被缓存成空串 → 永远判为非媒体按钮」的坑。
+            try {
+                dumpIconTree(anchor.getRootView(), 0, "diagt.log");
+            } catch (Throwable ignored) {
+            }
+            // 🔍 诊断：直接从 BtnRow 读三个按钮容器的 scale/translation/width
+            try {
+                BtnRow _br = sBtnRows.get(anchor);
+                if (_br != null) {
+                    View[] _bs = new View[]{_br.prev, _br.play, _br.next};
+                    String[] _ns = new String[]{"prev", "play", "next"};
+                    for (int _i = 0; _i < 3; _i++) {
+                        View _v = _bs[_i];
+                        if (_v == null) { appendText("btnscale.log", _ns[_i] + " null"); continue; }
+                        appendText("btnscale.log", _ns[_i]
+                                + " sx=" + _v.getScaleX() + " tx=" + _v.getTranslationX()
+                                + " w=" + _v.getWidth() + " h=" + _v.getHeight()
+                                + " clip=" + (_v instanceof ViewGroup
+                                    ? ((ViewGroup) _v).getClipChildren() : -1)
+                                + " cls=" + _v.getClass().getSimpleName());
+                    }
+                } else {
+                    appendText("btnscale.log", "row null");
+                }
+            } catch (Throwable _t) { appendText("btnscale.log", "err " + _t); }
 
+            } catch (Throwable ignored) {
+            }
+            // 🔴 强制复位：prev/next/play 三个按钮一律回到原生位置、固定 1.8 倍。
+            //   之前的节距校正在动画/回收后会把 translationX 推出去，
+            //   表现就是「按钮往两边跑」+「图标比播放键小」。
+            //   原生布局本身就是对称的（实测 884/1036/1189，节距 152/153），
+            //   根本不需要挪，直接清零最稳。
+            try {
+                MediaCardStyler.forceResetMediaButtons(anchor);
+            } catch (Throwable ignored) {
+            }
+            // 🔴 缩放兜底：每次 apply 都把 prev/next 的 1.8 倍重新套一遍。
+            //   展开/收起的动画过程中会用到另一组按钮实例（superCenter_expanded），
+            //   它们不走 setImageDrawable（同图缓存 / 直接 bind），
+            //   只依赖那个钩子就会出现「静态态正常、动画里偏小」。
+            //   applyScale 内部只在值不同时才 setScale，反复调用无副作用，
+            //   也不会和动画打架（scale 是相对视图的，跟随 transform）。
+            try {
+                MediaCardStyler.reapplyScalesGlobal(anchor);
             } catch (Throwable ignored) {
             }
 
@@ -1210,40 +1322,22 @@ final class CcMediaLayout {
                                     public void onGlobalLayout() {
                                         BtnRow row = sBtnRows.get(poster);
                                         if (row == null) return;
-                                        // 🔴 核心限制：**动画期间一律不动按钮**。
-                                        //   拿用户提供的正常版录屏逐帧量过：
-                                        //   原生在整个展开/收起动画里
-                                        //   prev/next 宽度始终恒定（w125→w126），
-                                        //   因为缩放是相对视图的、跟随 transform。
-                                        //   我们若在动画中间去 setScale/setTranslation，
-                                        //   就会和动画抢，表现为「尺寸前后不一致」。
-                                        //   所以：只有在位置连续两帧都不变（=动画结束）
-                                        //   时才做一次幂等校正，动画中直接跳过。
-                                        long now = android.os.SystemClock.uptimeMillis();
-                                        if (now - row.lastRun < 32L) return;
-                                        row.lastRun = now;
-                                        int[] loc = new int[2];
-                                        poster.getLocationInWindow(loc);
-                                        long sig = ((long) loc[0] << 20) ^ loc[1]
-                                                ^ ((long) poster.getWidth() << 40);
-                                        if (sig != row.lastSig) {
-                                            // 位置还在变 → 动画中，只记录不修改
-                                            row.lastSig = sig;
-                                            row.settleCount = 0;
-                                            return;
-                                        }
-                                        if (row.settleCount < 2) {
-                                            row.settleCount++;
-                                            return;   // 再确认一次才动手
-                                        }
-                                        MediaCardStyler.reapplyScalesGlobal(poster);
-                                        correctButtonPitchNow(
-                                                row.prev, row.play, row.next, row.w);
-                                        // 对齐：媒体卡右边缘 == 网格右边缘。
-                                        // 放在这里是因为此刻布局已稳定，
-                                        // getParent()/getWidth() 一定可用
-                                        // （apply() 早期执行时这些经常是 null/0）。
-                                        // 对齐逻辑已停用（会把卡片推左）。
+                                        // 🔴 动画期间**也要**套缩放。
+                                        //   之前这里是「动画中直接 return」，
+                                        //   理由是「别和动画抢 transform」。
+                                        //   但实测动画/回收过程中会重新 bind 出
+                                        //   未缩放的新实例，那些实例就一直是原生小尺寸，
+                                        //   等动画结束才补 —— 中间那一段就是「小的」。
+                                        //   setScaleX 只在值不同时才写，且 scale 是相对
+                                        //   视图的、跟随 transform，不会和动画打架。
+                                        int _n = MediaCardStyler.forceResetMediaButtons(poster.getRootView());
+                                        // 🔍 诊断：记录每次复位处理了几个图标、poster 是哪个
+                                        //   用来确认动画期间用的是不是同一棵子树。
+                                        markText("reset-" + _n, "poster="
+                                                + poster.getClass().getSimpleName()
+                                                + " w=" + poster.getWidth()
+                                                + " children=" + ((poster instanceof ViewGroup)
+                                                ? ((ViewGroup) poster).getChildCount() : -1));
                                     }
                                 });
                     }
@@ -1581,89 +1675,24 @@ final class CcMediaLayout {
     private static final java.util.Map<View, BtnRow> sBtnRows =
             new java.util.WeakHashMap<View, BtnRow>();
 
-    /**
-     * 把 prev/next 收到参考节距上（play 不动）。
+    /*
+     * correctButtonPitchNow / correctButtonPitch 已删除。
      *
-     * 幂等：读到的绝对位置含各自已有位移，减去它就是布局位置，
-     * 所以反复调用不会累积漂移。
-     * 失败（视图还没测量）时**保持原样**，不写任何位移。
+     * 它们试图把 prev/next 收到一个算出来的「参考节距」上，但基准来自
+     * 「缩放后的视觉中心 - translationX」，图标放大 1.8 倍后这个减法
+     * 还原不出真正的布局中心，每轮调用基准都不同 → 位移被越推越大，
+     * 表现为「prev/next 往两边钻」且大小看着不一致。
+     *
+     * 实测原生布局本来就是对称的（中心 884/1036/1189，节距 152/153），
+     * 根本不需要挪位置。现在统一用 MediaCardStyler.forceResetMediaButtons()：
+     * 位移清零 + 缩放固定，幂等，不会被动画或 item 回收打乱。
      */
-    /**
-     * 把 prev/next 收到参考节距上（play 不动）。同步版本。
-     *
-     * 必须同步调用（在 onGlobalLayout 里）：全局布局回调在绘制之前，
-     * 同步设位移能赶在同一帧，不会出现「先按原生散开位置画出来、
-     * 下一帧才跳到收拢位置」的跳变。
-     * 在 apply() 里调用时用 post 版本（那里布局还没提交，测不准）。
+
+    /*
+     * iconVisualCenterAbsX / findIconIn 已删除（只服务于上面那套节距校正）。
+     * 它们读的是「缩放后的视觉中心」，配合 translationX 反推布局位置，
+     * 在图标被放大 1.8 倍后本身就不准，正是「往两边钻」的来源。
      */
-    private static void correctButtonPitchNow(View bp, View bpl, View bn, int w) {
-        if (bp == null || bpl == null || bn == null) return;
-        int pitch = Math.round(BTN_PITCH * w);
-        int cPrev = iconVisualCenterAbsX(bp) - Math.round(bp.getTranslationX());
-        int cPlay = iconVisualCenterAbsX(bpl) - Math.round(bpl.getTranslationX());
-        int cNext = iconVisualCenterAbsX(bn) - Math.round(bn.getTranslationX());
-        if (cPrev <= 0 || cPlay <= 0 || cNext <= 0) return;   // 还没测好，保持原样
-        // 🔴 死区：偏差小于 6px 就不动。
-        //   动画收尾时位置会有几像素的自然残差（实测 851→837 = 14px 中
-        //   有 8px 是动画本身的缓动），如果每帧都追着改，
-        //   视觉上就是「轻微跳一下」。给个死区，只有真的跑偏才纠正。
-        float txPrev = (cPlay - pitch) - cPrev;
-        float txNext = (cPlay + pitch) - cNext;
-        // 🔴🔴 防「往两边钻」：位移不该超过半个节距。
-        //   一旦超过，说明基准（缩放后的视觉中心减去 translationX）已经算错了，
-        //   这时再设下去只会一轮轮把按钮推得更外。宁可不动，回到原生位置。
-        //   这正是「有时候」的表现：动画时长不同，累积到的偏差不同。
-        final float LIMIT = pitch * 0.5f;
-        if (Math.abs(txPrev) > LIMIT) txPrev = 0f;
-        if (Math.abs(txNext) > LIMIT) txNext = 0f;
-        final float DEAD = 6f;
-        if (Math.abs(txPrev - bp.getTranslationX()) > DEAD) bp.setTranslationX(txPrev);
-        if (Math.abs(txNext - bn.getTranslationX()) > DEAD) bn.setTranslationX(txNext);
-    }
-
-    private static void correctButtonPitch(final View poster, final View bp,
-                                           final View bpl, final View bn,
-                                           final int w) {
-        if (poster == null || bp == null || bpl == null || bn == null) return;
-        poster.post(new Runnable() {
-            @Override
-            public void run() {
-                correctButtonPitchNow(bp, bpl, bn, w);
-            }
-        });
-    }
-
-    /**
-     * 取按钮里图标的「视觉中心」绝对 x。
-     *
-     * 直接用 ImageView 的 getLocationInWindow + scaleX*w/2：
-     *   - getLocationInWindow 返回的是**缩放后**的左上角（缩放绕中心，
-     *     所以左上角会外移 (s-1)*w/2），加上 s*w/2 才是真正的视觉中心；
-     *   - 不再手写 getLeft() 累加链——之前就是这么多算/少算容器偏移，
-     *     导致实测节距 141（真实 176），位移方向整个反掉。
-     *
-     * 调用前必须先把容器自己的 translation 清零，否则读到的是上一次的偏移。
-     */
-    private static int iconVisualCenterAbsX(View container) {
-        android.widget.ImageView iv = findIconIn(container);
-        if (iv == null || iv.getWidth() <= 0) return 0;
-        int[] l = new int[2];
-        iv.getLocationInWindow(l);
-        return Math.round(l[0] + iv.getScaleX() * iv.getWidth() / 2f);
-    }
-
-    private static android.widget.ImageView findIconIn(View v) {
-        if (v instanceof android.widget.ImageView) return (android.widget.ImageView) v;
-        if (v instanceof android.view.ViewGroup) {
-            android.view.ViewGroup g = (android.view.ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                android.widget.ImageView f = findIconIn(g.getChildAt(i));
-                if (f != null) return f;
-            }
-        }
-        return null;
-    }
-
     /** 按类名（简名包含）在子树里找第一个 View。 */
     private static View findByClass(View root, String simpleName) {
         if (root == null) return null;

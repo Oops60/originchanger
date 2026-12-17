@@ -167,10 +167,12 @@ public class MediaIconDrawable extends Drawable {
         float targetH = b.height() * heightRatio;
         float scale = targetH / sz[1];
 
-        float maxW = b.width() * 0.92f;
-        if (sz[0] * scale > maxW) {
-            scale = maxW / sz[0];
-        }
+        // 🔴 2026-12-17：prev/next 之所以小，瓶颈是这条宽度上限（0.92×盒子宽）。
+        //   盒子实测只有 ~49 宽（play 是 65），0.92*49=45 把图标卡死了。
+        //   这里放宽到 1.75，允许图标超出盒子；配合 MediaCardStyler 里
+        //   沿父链关闭 clipChildren，溢出部分才画得出来。
+        float wRatio = (type == PREV || type == NEXT) ? 1.75f : 0.92f;
+        float maxW = b.width() * wRatio;
 
         final float CENTER = 12f;
         float ox = b.left + b.width() / 2f - CENTER * scale;
