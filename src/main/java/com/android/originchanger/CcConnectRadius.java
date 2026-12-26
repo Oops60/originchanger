@@ -37,8 +37,37 @@ final class CcConnectRadius {
 
     private static final String TAG = "CcConnectRadius";
 
-    /** 连接区目标圆角（dp）。 */
-    private static final float TARGET_DP = 28f;
+    /**
+     * 连接区目标圆角（dp）。
+     *
+     * 🔴 2026-12-26 用户澄清：本类改的是**一级**控制中心的连接卡，
+     *    而用户要改的是**二级**（长按展开的大面板）。
+     *    把这里调成 40dp 直接影响了用户已满意的一级界面 —— 方向错误，已回滚。
+     *
+     *    现在保持系统原生值：TARGET_DP = NATIVE_DP → SCALE = 1.0 → 不改变画面。
+     */
+    private static final float TARGET_DP = 31f;
+
+    /**
+     * 系统原生基准圆角（dp）。
+     *
+     * 实测（bigcorner.connectradius-hit-*.mark）：
+     *   size=553x562（连接区大卡）  origR=124.0px = 31.0dp
+     *   size=203x203（连接区小磁贴）origR=101.5px = 25.4dp
+     * 系统圆角按 View 尺寸等比缩放，不是固定值。
+     */
+    private static final float NATIVE_DP = 31f;
+
+    /** 等比缩放系数 = 目标 / 原生。 */
+    private static final float SCALE = TARGET_DP / NATIVE_DP;
+
+    /**
+     * 总开关：false 时 install() 直接返回，完全不干预一级界面。
+     *
+     * 🔴 设为 false（2026-12-26）：用户明确要求「不要影响一级界面」。
+     *    二级页面圆角走另一条路径，见 CcDetailRadiusMatch。
+     */
+    private static final boolean ENABLED = false;
 
     /** ⚠ 验证期用极端值 1dp（近直角），确认杠杆真的作用到连接区。 */
     private static final boolean EXTREME_TEST = false;
@@ -54,6 +83,11 @@ final class CcConnectRadius {
 
     static void install(final XposedInterface xposed, final ClassLoader cl,
                         final CcBigCardCorner.LogSink sink) {
+        if (!ENABLED) {
+            markText("disabled", "ENABLED=false, 一级连接区不干预");
+            sink.log(Log.INFO, TAG, "disabled (一级界面不干预)");
+            return;
+        }
         if (xposed == null) return;
         try {
             Class<?> helper = loadClassAny(CLS_HELPER, cl);
@@ -81,6 +115,8 @@ final class CcConnectRadius {
             rp.setAccessible(true);
 
             final float useDp = EXTREME_TEST ? EXTREME_DP : TARGET_DP;
+            // 极端测试时把缩放系数也换掉，否则 EXTREME_TEST 实际无效。
+            final float scale = EXTREME_TEST ? (EXTREME_DP / NATIVE_DP) : SCALE;
 
             xposed.hook(rp).intercept(new XposedInterface.Hooker() {
                 @Override
@@ -91,15 +127,22 @@ final class CcConnectRadius {
                         if (host != null && inConnectGroup(host)) {
                             float density = host.getResources()
                                     .getDisplayMetrics().density;
-                            float want = useDp * (density > 0 ? density : 4f);
+                            float origRx = ((Number) chain.getArg(4)).floatValue();
+                            float origRy = ((Number) chain.getArg(5)).floatValue();
+                            // 等比缩放：保持系统原有的「圆角随尺寸变化」规律，
+                            // 只把整体幅度乘一个系数。动画中尺寸连续变化时
+                            // 圆角同步跟随，不会出现绝对值替换导致的跳变。
+                            float rx = origRx * scale;
+                            float ry = origRy * scale;
                             Object[] a = new Object[6];
                             for (int i = 0; i < 6; i++) a[i] = chain.getArg(i);
-                            a[4] = want;
-                            a[5] = want;
+                            a[4] = rx;
+                            a[5] = ry;
                             if (hitCount++ < 20) {
                                 markText("hit-" + hitCount,
-                                        "origR=" + chain.getArg(4) + "," + chain.getArg(5)
-                                                + " -> " + want + "px (" + useDp + "dp)"
+                                        "origR=" + origRx + "," + origRy
+                                                + " -> " + rx + "," + ry
+                                                + " (x" + scale + " = " + useDp + "dp)"
                                                 + " size=" + host.getWidth() + "x"
                                                 + host.getHeight()
                                                 + " density=" + density);

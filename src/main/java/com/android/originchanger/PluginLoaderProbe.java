@@ -474,21 +474,20 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcMediaFilletValue install failed: " + t);
         }
-        // 二级页面圆角：hook getSecondPageRadiusValue()，使其与媒体卡一致（28dp）。
-        // 二级页面原默认 32dp（vivo_qs_radius_xl_default），与控制中心 28dp 不一致导致动画突兀。
-        try {
-            XposedInterface api = sXposed;
-            if (api != null) {
-                CcSecondPageRadius.install(api, cl, new CcBigCardCorner.LogSink() {
-                    @Override
-                    public void log(int priority, String tag, String msg) {
-                        use.log(priority, tag, msg);
-                    }
-                });
-            }
-        } catch (Throwable t) {
-            use.log(Log.WARN, TAG, "CcSecondPageRadius install failed: " + t);
-        }
+        // ── 【已回滚 2026-12-26】二级页面圆角 hook ─────────────────────────
+        //   原实现：hook VivoColorAndCornerPicker.getSecondPageRadiusValue()
+        //   把 32dp 统一压到 28dp，想让二级页面与媒体卡对齐。
+        //   ❌ 错误：这个方法不是"媒体卡专用"，是**全局二级页面圆角**，
+        //     解码后共 10 处调用方，包括：
+        //       VivoQSConnectGroupEditView（连接区编辑）、AbstractLibraryPanel ×3
+        //       （组件库面板）、FakeWifiDetailLayout、FakeBluetoothDetailLayout、
+        //       CellularDetailLayout、FakeCarsicknessDetailLayout、
+        //       VivoQSFragment、VivoQSCenterPluginImpl、BaseDetailLayout
+        //     改一处 → 连接区、WiFi、蓝牙、蜂窝、组件库、睡眠勿扰的二级页面
+        //     圆角全被改小。用户明确指出「长按连接区组件展开的圆角被你调小了」。
+        //   ⇒ 已停止安装，恢复系统原生 32dp。
+        //   若日后确需调整，必须加调用栈判定，只命中目标页面。
+        // 注：CcSecondPageRadius 类仍保留（未安装），文件头已标注作废。
         // 下拉控制中心「整体拉伸回弹」幅度加强：只改 moveMaxDistance/layoutMoveMaxValue，
         // 保留 widthScale/heightScale（表现比例）不变。
         try {
@@ -671,6 +670,67 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcTileRadiusHook install failed: " + t);
         }
+        // 🔬 二级展开动画实测探针（只观察，不改值）。
+        //   目的：查清动画帧里尺寸/圆角的真实来源，
+        //   而不是继续靠 smali 静态推断（上一次推断成 32dp，实测是 63dp）。
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcAnimProbe.install(api, cl, new CcAnimProbe.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcAnimProbe install failed: " + t);
+        }
+        // 🔍 二级展开动画：纯观察（2026-12-26 第五版）
+        //   前四版全错。用户明确指出：
+        //     「开始阶段：被我改宽的滑条，在动画初始阶段变成窄的系统原生滑条，
+        //       然后放大到二级页面。关闭阶段：二级页面的大滑条逐渐缩小成
+        //       一级界面的滑条，但他缩的，是系统原生的窄滑条。」
+        //   ⇒ 动画里那条滑条不是我们改宽的那条。
+        //   现在只 dump mTo 子树，确认自绘滑条 CcIosSliderView 挂在哪一层。
+        try {
+            XposedInterface api = sXposed;
+            if (api != null) {
+                CcAnimScaleFlat.install(api, cl, new CcAnimScaleFlat.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            use.log(Log.WARN, TAG, "CcAnimScaleFlat install failed: " + t);
+        }
+        // ⛔ CcDetailRadiusMatch 已回滚（2026-12-26）。
+        //   实测证据（bigcorner.detailradius-hit-*.mark）：
+        //     orig=252.0 -> 28.0dp (112.0px) parent=VivoQsTransitionContainer
+        //   ① 二级页面原生圆角是 **252px = 63dp**，不是静态推断的 32dp
+        //      —— 我按 smali 猜的 32dp 是错的，从没在设备上验证过。
+        //   ② 用户反馈：「连接区的圆角过大（这次改动后才变过大）」
+        //      —— 把部分二级页面压到 28dp 后，连接区反而显得过大，是新引入的问题。
+        //   ③ 用户反馈：「动画期间还是按系统原生的所有尺寸和圆角，
+        //      导致跟一级界面交接可以很明显的发现跳变」
+        //      —— 真正要解决的是**动画帧**用系统原生值，
+        //         改静态 setCustomRadius 的入参根本碰不到动画帧。
+        //   ⇒ 方向错误，回滚到已知可用状态。重做前必须先定位动画帧的绘制路径。
+        // try {
+        //     XposedInterface api = sXposed;
+        //     if (api != null) {
+        //         CcDetailRadiusMatch.install(api, cl, new CcDetailRadiusMatch.LogSink() {
+        //             @Override
+        //             public void log(int priority, String tag, String msg) {
+        //                 use.log(priority, tag, msg);
+        //             }
+        //         });
+        //     }
+        // } catch (Throwable t) {
+        //     use.log(Log.WARN, TAG, "CcDetailRadiusMatch install failed: " + t);
+        // }
         // ⛔ 2026-12-14 关闭：实测 **媒体卡被波及**（用户反馈又变回大圆角）。
         //   原因是 isOneOfTwoCards() 靠父链类名判断，而媒体卡 VivoEffectHelper.mView
         //   并不在这条父链上 → 被误判为"其它组件"，圆角被强改成 40dp。
@@ -815,6 +875,33 @@ final class PluginLoaderProbe {
                 //     }
                 // });
                 CcCellPadding.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+                // 一次性探针：确认 FlowLayoutManager 构造时拿到的 cellHeight
+                CcFlowProbe.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+                // ★ 组件上下间距的唯一真源修正：
+                //   FlowLayoutManager.cellHeight = flow_row_spacing(80) + tile_1x2_height(248)
+                //   = 328，就是格子像素高；可见上下间距 == flow_row_spacing(80)。
+                //   在 VivoSuperQSContainer.onAttachedToWindow 之后直接把 cellHeight
+                //   减掉 24px（20dp->14dp）-> 304 / 2 行卡 608，间距变 56px（参考图）。
+                CcCellHeight.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+                // 行间距唯一真源：hook 控制中心网格的 ItemDecoration 构造函数，
+                // 把 verticalSpacing 归零 -> 行距 = 格子高304 - 部件高248 = 56px
+                // （参考图目标）。详见 CcGridRowSpacing 注释里的 smali + aapt2 实证。
+                CcGridRowSpacing.install(api, cl, new CcBigCardCorner.LogSink() {
                     @Override
                     public void log(int priority, String tag, String msg) {
                         use.log(priority, tag, msg);

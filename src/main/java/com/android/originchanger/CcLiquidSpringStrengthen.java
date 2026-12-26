@@ -55,6 +55,9 @@ final class CcLiquidSpringStrengthen {
 
     private static final String TAG = "CcLiquidSpring";
 
+    /** 诊断落盘总开关（关：不再产生 scale-call/trans-drag/viewscale-call 等追加日志）。 */
+    private static final boolean DIAG_LOG = false;
+
     /** LiquidSpringHelper 目标类。 */
     private static final String CLS_HELPER =
             "com.originui.animation.liquid.LiquidSpringHelper";
@@ -577,6 +580,11 @@ final class CcLiquidSpringStrengthen {
 
     /** 追加写（用于记录事件序列），避免覆盖。 */
     private static void markAppend(String name, String text) {
+        // ⚠ 2026-12-26 止血：这些是逐帧/逐调用的诊断追加，
+        // 实测 scale-call.mark 已涨到 60MB、trans-drag.mark 1.5MB，
+        // 持续写盘会拖垮 SystemUI（还会把 /data 写满）。
+        // 需要排查时把 DIAG_LOG 改 true。
+        if (!DIAG_LOG) return;
         try {
             java.io.File dir = new java.io.File(
                     "/data/user_de/0/com.android.systemui/batteryhollow/");

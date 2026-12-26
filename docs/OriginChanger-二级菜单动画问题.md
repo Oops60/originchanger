@@ -362,3 +362,117 @@ mHost.getScaleX()、mFrom.getWidth()、mBar.getWidth()、mTo.getWidth()。
 - 写日志到 logcat 和 /sdcard/originchanger_anim.log
 - 装 APK 后重启手机（LSPosed 开机自动重载模块，无需 root）
 - adb pull 读取日志文件（无需 root）
+
+---
+
+# ✅ 2026-12-26 已解决：宽度跳变（scaleX 根因 + pivot 补偿）
+
+> 结论：本文档 L300-364 的「mHost.getScaleX() < 1」假设**错误**，`initFakeIcon` 也是**空方法**。
+> 真正原因是 vivo 算 scaleX 时用了**磁贴宽度**而非**滑条宽度**。
+
+## 实测尺寸（设备落盘 treeHost / treeFrom / treeTo）
+
+```
+VivoSuperQSTileCustomViewImpl  mFrom   224 × 560   s = 1.08   ← 磁贴（按下）
+  VivoQsBrightnessSlider               249 × 560   s = 1.0    ← 一级滑条（宽 25px）
+    VivoQsBrightnessSeekBar   mHost    249 × 560   s = 1.0
+FrameLayout                   mTo      440 × 1200            ← 二级容器
+VivoQsBrightnessDetailSeekBar mBar     440 × 1200            ← 二级滑条
+```
+
+**高度两边都是 560，所以 scaleY 本来就对，只有 scaleX 错。**
+
+## 原式（VivoQsBarDetail.showWithAnim L2887-2920）
+
+```smali
+invoke-virtual {v3}, Landroid/view/View;->getWidth()I   # mFrom.getWidth() = 224  ❌
+mul-float/2addr v3, v10                                 # × 1.08
+iget-object v5, mBar
+invoke-virtual {v5}, Landroid/view/View;->getWidth()I   # mBar = 440
+div-float v9, v3, v5                                    # scaleX_target
+```
+
+- 展开：`224 × 1.08 / 440 = 0.5498`
+- 收起：`224 × 1.00 / 440 = 0.5091`
+
+## 修正
+
+```
+scaleX_target = mHost.getWidth() × mFrom.getScaleX() / mBar.getWidth()
+              = 249 × 1.08 / 440 = 0.6112      # 展开
+              = 249 × 1.00 / 440 = 0.5659      # 收起
+```
+
+验证（二级白色填充 328px，1080 尺度）：
+
+| | 旧 | 新 | 一级实测 |
+|---|---|---|---|
+| 展开起点 | 180（540 尺度 90）| **200**（540 尺度 100）| 按下 100 ✅ |
+| 收起终点 | 167（540 尺度 84）| **186**（540 尺度 93）| 静止 92 ✅ |
+
+## ⚠ pivot 必须一起改（否则宽度修好、横向错位）
+
+`mTo` 的 pivot 是 `(0,0)`（左缘锚定）。直接放大 11% 会让中心右移 13.5px。
+设原值 `a`、新值 `b`、面板宽 `W`：
+
+```
+s_old(t) = a + (1-a)t      s_new(t) = b + (1-b)t
+pivotX   = -W(b-a) / (2(1-b))        ← 与 t 无关的常数
+```
+
+- 展开：`-440 × 0.06138 / (2 × 0.38882) = -34.73`
+- 收起：`-440 × 0.05682 / (2 × 0.43409) = -28.79`
+
+`t=0` 左缘 `= L + 251 - 34.73 × (1-0.6112) = L + 237.5`，中心 `= L + 372`，与修正前完全重合 ✅
+`t=1` 时 `1-s = 0`，pivot 自动失效，终点位置不受影响 ✅
+
+## 实现（CcAnimScaleFlat.java，第六版）
+
+hook `VivoQsTransitionLayout.getByLine(FFF)F`，**不改动画输出，只改 X 轴那个插值输入**。
+
+轴判定用**双重校验**（改错 scaleY 会让面板高 12%）：
+
+1. **顺序**：lambda 里固定先 X 后 Y
+   - `L72 getByLine(1.0f, p1, t) → mTo.setScaleX`
+   - `L80 getByLine(1.0f, p2, t) → mTo.setScaleY`
+   - 每个 ValueAnimator 回调固定 2 次缩放调用（4 面板 ⇒ 8 次/帧）
+2. **数值**：`|a - mFrom.w×s/mBar.w| < 0.02` 且比 Y 候选更接近
+
+两者一致才改，否则原样放行。已验证反例会被挡住：若 `mFrom.getScaleX()` 读到旧值 1.0，
+Y 值 0.504 会贴近 X 候选 0.509，但此时顺序是「Y」⇒ 放行不动。
+
+**绝不动**：pivotY、translation（`getByLine(251, 0, t)` 原样放行，公式与它无关）。
+
+## 验证结果
+
+用户确认：**宽度跳变已消失** ✅
+
+---
+
+# 🔧 待解决（2026-12-26 用户反馈）
+
+宽度修好后，动画首帧仍有另外两处跳变，且与 scaleX 无关，需单独定位：
+
+## 1. 圆角跳变
+
+`scaleX = 0.6112` 而 `scaleY = 0.5040`，**两轴不等比** ⇒ 圆形圆角被压成椭圆，
+首帧圆角看起来比一级滑条更「扁」。根因是面板 `440×1200` 与一级胶囊 `249×560`
+**长宽比不同**，任何非等比缩放都无法同时对齐两者。
+
+可能方向（均未验证）：
+- `applyRadius()`（L3069）里按 `scaleX/scaleY` 反向补偿半径 —— 只能修视觉半径，
+  无法修「椭圆」本身
+- 让二级面板本身的长宽比等于一级胶囊（改布局尺寸，影响面大）
+- 一级/二级都用同一条自绘滑条（原方案 A 的彻底版，`CcIosSliderView` 已有代码）
+
+## 2. 高度跳变
+
+理论上 `1200 × 0.504 = 605 = 560 × 1.08`（磁贴按下高度）应当对齐，
+但用户观察到高度仍跳变。**尚未测量**，下次上机需逐帧量一级胶囊的实际可见高度
+（注意：可见胶囊可能比 `mHost` 的 560 矮，有内边距），
+确认到底是 605 还是 560，再决定是否要改 scaleY。
+
+## 下一步（用户指定优先级）
+
+用户要求：**先调整组件之间的间距**，会提供参考图精确量取。
+动画圆角/高度问题暂缓。

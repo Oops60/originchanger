@@ -62,6 +62,26 @@ final class CcBigCardCorner {
     private static final String[] TARGET_PARENTS = {
             "VivoSuperQSConnectGroupTileViewImpl",   // 连接卡（4 个开关）
             "Vivo4x2MixWidgetContainer",             // 媒体卡
+
+            // ── 二级（长按展开）面板 ────────────────────────────────
+            // 🔴 2026-12-26 新增。用户反馈：
+            //   「动画期间还是按系统原生的所有尺寸和圆角，
+            //     导致跟一级界面交接可以很明显的发现跳变」
+            //
+            //   设备实测（animprobe.dump-*.mark）：
+            //     二级面板 VivoQsBrightnessDetailSeekBar 440x1200
+            //       customRadiusX=188.0 customRadiusY=188.0   ← 原生
+            //     二级根   VivoQsBrightnessDetail       1440x3168
+            //       customRadiusX=243.0 customRadiusY=265.0   ← 原生
+            //     一级滑条 VivoSuperQSTileCustomViewImpl  224x560
+            //
+            //   ⇒ 一级走本类的 provider 拿到 28dp，
+            //     二级不在名单里 → 拿系统原生 188/243px → 交接处跳变。
+            //
+            //   ⚠ 名字必须带 "Detail"：一级滑条叫 VivoQsBrightnessSeekBar
+            //     和 VivoQsVolumeSeekBar（无 Detail），不会误伤一级。
+            "VivoQsBrightnessDetail",                // 亮度二级根 + 面板
+            "VivoQsVolumeDetail",                    // 音量二级根 + 面板
     };
 
     interface LogSink {

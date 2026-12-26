@@ -35,6 +35,24 @@ final class CcGridTuner {
     static final int RES_GRID_INSET_BOTTOM = 0x77071f82;
     static final int RES_GRID_INSET_H      = 0x77071f83;
     static final int RES_GRID_INSET_TOP    = 0x77071f84;
+    /**
+     * vivo_super_qs_flow_row_spacing（原生 20dp = 80px）—— ★ 行距真源 ★
+     *
+     * VivoSuperQSContainer.initView 实证（smali L2888-2937）：
+     *     rowHeight = getFixedDimensionPixelSize(0x77071fe5 = 1x2_height)
+     *               + getFixedDimensionPixelSize(0x77071f4d = 本值)
+     *     new FlowLayoutManager(rowHeight, ...) → rvFirst / rvSecond 共用
+     * 同时 VivoQSContainerAdapter.onCreateViewHolder 用它算格子 padding：
+     *     setPadding(rowSpacing/2, rowSpacing/2, rowSpacing/2, rowSpacing/2)
+     *
+     * ⇒ 格子高 = 1x2 部件高 + 本值；可见行间距 = 本值。
+     *   本值 20dp(80px) → 格子 248+80=328，可见间距 80。
+     *   目标可见间距 56px(14dp) → 本值改 14dp ⇒ 格子 248+56=304，
+     *   padding 自动变 28（无需另设），可见间距 56，与参考图一致。
+     *   改 View 的 padding 无效（行高来自 LayoutManager，与 padding 无关，
+     *   ui3 pad40 与 ui6/ui9 pad28 的格子高都是 328 已实证）。
+     */
+    static final int RES_FLOW_ROW_SPACING  = 0x77071f4d;
     /** 滑条图标距胶囊底部的 margin（原生 11.4dp） */
     static final int RES_SEEKBAR_ICON_MARGIN = 0x77071ddb;
 
@@ -136,10 +154,14 @@ final class CcGridTuner {
     //     n=1:  62.3    n=2: 138.3    n=4: 290.4
 
     /** 列宽（dp）：iOS 68pt 占屏 17.30% -> 62.3dp */
-    private static final float COL_W_DP = 62.3f;
+    // 2026-12-26 改为参考图实测值：参考图 1380x3036 -> 1440x3168（x24/23）
+    //   列宽 236px(1380) -> 246.3px(1440) = 61.6dp
+    //   校验 4*61.6 + 3*14.6 + 2*35.0 = 246.4+43.8+70 = 360.2dp ✓
+    private static final float COL_W_DP = 61.6f;
 
     /** 列间距（dp）：iOS 15pt 占屏 3.82% -> 13.7dp */
-    private static final float COL_GAP_DP = 13.7f;
+    // 参考图实测 56px(1380) -> 58.4px(1440) = 14.6dp（两个 2x2 之间的间距）
+    private static final float COL_GAP_DP = 14.6f;
 
     /** 单列宽 n 列的部件宽度 */
     private static float spanWidthDp(int n) {
@@ -156,7 +178,10 @@ final class CcGridTuner {
      * 滑条高度（dp）。原生 132dp。
      * iOS 452px/2556 = 17.68%，vivo 3168*0.1768 = 560px = 140.0dp。
      */
-    private static final float TILE_2X1_H_DP = 140.0f;
+    // 参考图实测：滑条 y 1087..1638 = 552px(1440) = 138dp
+    //   必须精确等于「2 行 + 1 个行间距」：2*62.1 + 14 = 138.2dp
+    //   否则 2 行高部件与其占位格子不等高，会与下方行错位。
+    private static final float TILE_2X1_H_DP = 138.2f;
 
     /** 磁贴宽（dp）= 1 列 */
     private static final float TILE_1X1_W_DP = spanWidthDp(1);
@@ -170,7 +195,8 @@ final class CcGridTuner {
      * 但 vivo 磁贴内含文字标签，压到 62.3 会挤。
      * 这里取 iOS 的占屏高比例：68/852 = 7.98% -> 792*0.0798 = 63.2dp。
      */
-    private static final float TILE_1X1_H_DP = 63.2f;
+    // 参考图实测：圆格 248px(1440) = 62.1dp，与列宽 61.6dp 基本相等（近似正圆）
+    private static final float TILE_1X1_H_DP = 62.1f;
 
     /**
      * 2x2 卡宽（dp）= 2 列 + 1 间距 = 138.3dp。
@@ -184,7 +210,9 @@ final class CcGridTuner {
     private static final float TILE_2X2_W_DP = spanWidthDp(2);
 
     /** 2x2 卡高（dp）：iOS 453px/2556 = 17.72% -> 140.4dp。同上，媒体卡不读此项。 */
-    private static final float TILE_2X2_H_DP = 140.4f;
+    // 参考图实测：2x2 卡 y 480..1031 = 552px(1440) = 138dp
+    //   同 TILE_2X1_H_DP：= 2*62.1 + 14 = 138.2dp，与 2 行格子等高
+    private static final float TILE_2X2_H_DP = 138.2f;
 
     /** 1x2 宽（dp）= 2 列 = 138.3dp */
     private static final float TILE_1X2_W_DP = spanWidthDp(2);
@@ -197,6 +225,7 @@ final class CcGridTuner {
      * 占屏高 200/2556 = 7.82% -> 792 * 0.0782 = 62.0dp。
      */
     private static final float TILE_1X2_H_DP = 62.0f;
+    // 参考图实测：专注模式胶囊 248px(1440) = 62.1dp，与圆格同高
 
     // ── 4x1 媒体卡 ─────────────────────────────────────────────────
     // 媒体卡（Not Playing 那条）在 vivo 是 SIZE_4x1？不——实测它走 SIZE_2x2。
@@ -218,7 +247,8 @@ final class CcGridTuner {
      * 4x1 高（dp）。原生 56dp。iOS 媒体卡实测 174px = 6.81% 屏高
      * -> 792*0.0681 = 53.9dp。
      */
-    private static final float TILE_4X1_H_DP = 53.9f;
+    // 参考图实测：媒体条 y 1695..1943 = 248px(1440) = 62.1dp（占满 1 整行）
+    private static final float TILE_4X1_H_DP = 62.1f;
 
     // ── 连接卡内 4 个小磁贴 ────────────────────────────────────────
     //
@@ -289,7 +319,26 @@ final class CcGridTuner {
     private static final float GRID_SPACING_DP = 6f;   // 原生 6dp（不调）
 
     /** 目标横向间距（原生 20dp）—— 不调，改它会让 4 列排不下 */
+    // 注意：它不是纵向行距来源（真正来源是 RES_FLOW_ROW_SPACING，见上）。
+    // 改这个值前后列间距均为 58px，纵向纹丝不动 —— 保持原生 20dp。
     private static final float GRID_H_SPACING_DP = 20f;
+
+    /**
+     * flow_row_spacing 的目标值。
+     *
+     * ⚠ 2026-12-26 改回原生 20dp（即本分支恒为 no-op）：
+     *   静态实证 + 实测都表明「格子像素高 == FlowLayoutManager.cellHeight
+     *   == flow_row_spacing + tile_1x2_height」，而可见上下间距 == flow_row_spacing。
+     *   但过去几轮在 dimen 层把这里改成 14dp 后**几何完全没变**
+     *   （ui9/ui10/ui11 三个 dump 一模一样），说明这条 dimen 通路在
+     *   真机上并没有真正作用到布局。
+     *
+     *   现在改由 {@link CcCellHeight} 在 onAttachedToWindow 之后直接修正
+     *   cellHeight（328 -> 304），与资源 ID / 名字表无关，确定可验证。
+     *   这里保持 20dp 是为了**避免双重扣减**（若 dimen 通路哪天真的生效了，
+     *   会变成 304-24=280）。要恢复纯 dimen 方案时再改回来。
+     */
+    private static final float FLOW_ROW_SPACING_DP = 20f;
 
     /** 目标左右内缩（原生 -6dp -> +4dp，让面板有 iOS 那样的留白） */
     private static final float GRID_INSET_H_DP = -6f;  // 原生 -6dp（不调）
@@ -402,7 +451,22 @@ final class CcGridTuner {
     }
 
     /** 打开 dimen dump（2026-12-12 排查放大失效用）。排查完成，已关闭。 */
-    private static final boolean DIMEN_DUMP_ON = false;
+    private static final boolean DIMEN_DUMP_ON = true;
+
+    /**
+     * 资源名反查（leafToResId）总开关。
+     *
+     * ⚠ 必须保持 true：
+     *   真机上命中的正是这条名字通路。例如 tile_size_1x2_height 真机读到 224px，
+     *   经 leafOf→leafToResId→RES_TILE_1X2_H 被调成 248px
+     *   （flowspacing.mark 里的 "tile1x2H 224->248" 就是它），
+     *   1×1 / 4×1 部件高 248、2 行媒体卡 553 都是这么来的。
+     *
+     *   本文件里的 RES_TILE_* / RES_GRID_* 数字常量确实与本地
+     *   plugin_res.txt 错位（那份 dump 可能对应旧版插件 APK），
+     *   所以数字 ID 只当兜底；名字表才是权威通路。
+     */
+    private static final boolean NAME_MAP_ON = true;
 
     private static final java.util.Set<Integer> DIMEN_SEEN =
             java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<Integer>());
@@ -417,6 +481,19 @@ final class CcGridTuner {
         } catch (Throwable t) {
             // 不是这个 Resources 的 id，忽略
         }
+    }
+
+    /** QsUtils 系方法的入参/出参落盘（每对 (方法,ID) 只写一次，上限 300）。 */
+    private static final java.util.Set<String> QS_SEEN =
+            java.util.Collections.synchronizedSet(
+                    new java.util.LinkedHashSet<String>());
+
+    private static void dumpQs(String name, int resId, int orig, int out) {
+        if (QS_SEEN.size() >= 300) return;
+        String k = name + ":" + resId;
+        if (!QS_SEEN.add(k)) return;
+        appendMark("qsutils", name + " 0x" + Integer.toHexString(resId)
+                + "  orig=" + orig + " out=" + out + "\n");
     }
 
     private static void appendMark(String suffix, String text) {
@@ -451,6 +528,7 @@ final class CcGridTuner {
                         int resId = (Integer) a0;
                         int orig = (Integer) r;
                         int out = PASSTHROUGH ? orig : tunedPx(resId, orig);
+                        if (DIMEN_DUMP_ON) dumpQs(name, resId, orig, out);
                         logOnce(sink, name, resId, orig, out);
                         return (out != orig) ? (Object) out : r;
                     } catch (Throwable t) {
@@ -524,6 +602,7 @@ final class CcGridTuner {
         switch (resId) {
             case RES_GRID_H_SPACING: return "grid_h_spacing";
             case RES_GRID_V_SPACING: return "grid_v_spacing";
+            case RES_FLOW_ROW_SPACING: return "flow_row_spacing";
             case RES_GRID_INSET_BOTTOM: return "grid_inset_bottom";
             case RES_GRID_INSET_H: return "grid_inset_h";
             case RES_GRID_INSET_TOP: return "grid_inset_top";
@@ -575,6 +654,7 @@ final class CcGridTuner {
         switch (leaf) {
             case "vivo_super_qs_grid_horizontal_spacing": return RES_GRID_H_SPACING;
             case "vivo_super_qs_grid_vertical_spacing": return RES_GRID_V_SPACING;
+            case "vivo_super_qs_flow_row_spacing": return RES_FLOW_ROW_SPACING;
             case "vivo_super_qs_grid_wrapper_inset_bottom": return RES_GRID_INSET_BOTTOM;
             case "vivo_super_qs_grid_wrapper_inset_h": return RES_GRID_INSET_H;
             case "vivo_super_qs_grid_wrapper_inset_top": return RES_GRID_INSET_TOP;
@@ -619,10 +699,12 @@ final class CcGridTuner {
     }
 
     private static int tunedPx(int resId, int origPx) {
-        String leaf = leafOf(resId);
-        if (leaf != null) {
-            int mapped = leafToResId(leaf);
-            if (mapped != 0) return tunedById(mapped, origPx);
+        if (NAME_MAP_ON) {
+            String leaf = leafOf(resId);
+            if (leaf != null) {
+                int mapped = leafToResId(leaf);
+                if (mapped != 0) return tunedById(mapped, origPx);
+            }
         }
         return tunedById(resId, origPx);
     }
@@ -662,7 +744,9 @@ final class CcGridTuner {
         }
         if (resId == RES_TILE_1X2_H) {
             if (!ENABLE_TILE_1X2) return origPx;
-            return scaleTo(origPx, 56f, TILE_1X2_H_DP);
+            int out = scaleTo(origPx, 56f, TILE_1X2_H_DP);
+            CcFlowProbe.append("flowspacing.mark", "tile1x2H " + origPx + "->" + out + "\n");
+            return out;
         }
         // 二级菜单滑条（长按滑条弹出的详情面板）
         // 原生 110dp 宽 x 300dp 高（竖向大滑条）
@@ -719,6 +803,14 @@ final class CcGridTuner {
             density = origPx / 6f;          // 原生 6dp
             if (density < 0.5f || density > 8f) return origPx;
             return Math.round(GRID_SPACING_DP * density);
+        }
+        if (resId == RES_FLOW_ROW_SPACING) {
+            // 原生 20dp = 80px → 目标 14dp = 56px（行高 -24，可见间距 80 → 56）
+            density = origPx / 20f;
+            if (density < 0.5f || density > 8f) return origPx;
+            int out = Math.round(FLOW_ROW_SPACING_DP * density);
+            CcFlowProbe.append("flowspacing.mark", "rowSpacing " + origPx + "->" + out + "\n");
+            return out;
         }
         if (resId == RES_GRID_H_SPACING) {
             density = origPx / 20f;         // 原生 20dp

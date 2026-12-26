@@ -91,6 +91,13 @@ public final class CcIosSliderHook {
                                 //   下一帧自绘层把它盖住 → 视觉上就是「滑条弹跳」。
                                 realView.setVisibility(View.INVISIBLE);
                             }
+                            CcAnimScaleFlat.markText("ccios.setup",
+                                    "container=" + container.getClass().getSimpleName()
+                                            + " real=" + (realView == null ? "null"
+                                            : realView.getClass().getSimpleName()
+                                              + " " + realView.getWidth() + "x" + realView.getHeight())
+                                            + " isSlider="
+                                            + (realView != null && isSlider(realView, pluginCl)));
                             if (realView != null) {
                                 overlaySlider(container, realView, pluginCl, sink);
                             }
@@ -102,7 +109,9 @@ public final class CcIosSliderHook {
                 }
             });
             sink.log(Log.INFO, TAG, "CcIosSliderHook installed (setupContainer)");
+            CcAnimScaleFlat.markText("ccios.hook", "ok setupContainer hooked");
         } catch (Throwable t) {
+            CcAnimScaleFlat.markText("ccios.hook", "FAIL " + t);
             sink.log(Log.WARN, TAG, "CcIosSliderHook install skip: " + t);
         }
     }

@@ -31,7 +31,7 @@ $SYMBOLS = @(
     "link", "scroll", "rotate.3d"
 )
 
-$PY   = "C:\Users\Oops\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe"
+$PY = "C:\Users\Oops\AppData\Local\Programs\Python\Python311\python.exe"
 $JDK  = "C:\Users\Oops\.jdks\jbr-21.0.11\bin"
 $BT   = "D:\Android_SDK\build-tools\37.0.0"
 $KS   = "D:\rom\tmp\apkbuild\key.jks"

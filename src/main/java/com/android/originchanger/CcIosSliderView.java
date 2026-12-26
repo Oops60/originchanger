@@ -203,4 +203,50 @@ public class CcIosSliderView extends View {
             setMeasuredDimension(w, h);
         }
     }
+
+    // ══════════════════════════════════════════════════════════════════
+    // 🔍 探针（只读，2026-12-26）：记录一级滑条的真实渲染尺寸与祖先缩放链
+    //
+    // 目的：二级动画的起始缩放 = mFrom 渲染尺寸 / mTo 尺寸，
+    //       要让动画起点和一级滑条完全一致，必须知道一级滑条**实际渲染**多宽。
+    //       （测量值 × 祖先所有 scaleX 的乘积 = 屏幕上的真实宽度）
+    // ══════════════════════════════════════════════════════════════════
+    private static int sLayoutProbeCount = 0;
+
+    @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        try {
+            int n = ++sLayoutProbeCount;
+            if (n > 8) return;
+            int[] loc = new int[2];
+            getLocationOnScreen(loc);
+
+            // 沿父链累乘 scale，算出真实渲染尺寸
+            float accSx = 1f, accSy = 1f;
+            StringBuilder chain = new StringBuilder();
+            View p = this;
+            while (p != null) {
+                accSx *= p.getScaleX();
+                accSy *= p.getScaleY();
+                chain.append(p.getClass().getSimpleName())
+                        .append('(').append(p.getWidth()).append('x').append(p.getHeight())
+                        .append(",s=").append(p.getScaleX()).append(')');
+                Object parent = p.getParent();
+                p = (parent instanceof View) ? (View) parent : null;
+                if (p != null) chain.append(" <- ");
+            }
+
+            CcAnimScaleFlat.markText("ccios.layout-" + n,
+                    "orient=" + mOrientation
+                            + " measured=" + getMeasuredWidth() + "x" + getMeasuredHeight()
+                            + " laid=" + (r - l) + "x" + (b - t)
+                            + " @screen=" + loc[0] + "," + loc[1]
+                            + " accScale=" + accSx + "," + accSy
+                            + " rendered=" + ((r - l) * accSx) + "x" + ((b - t) * accSy)
+                            + " density=" + mDp
+                            + "\n  chain: " + chain);
+        } catch (Throwable ignore) {
+        }
+    }
 }

@@ -23,12 +23,29 @@ import io.github.libxposed.api.XposedInterface;
  * 但二级页面仍用 32dp，所以「长按呼出二级页面」时圆角/动画和改过的控制中心不一致、很突兀。
  *
  * 修复：让 getSecondPageRadiusValue() 返回与媒体卡一致的目标值。
- * 这个方法只服务二级页面，无需调用栈判定，直接改。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 🔴 已作废（2026-12-26）—— 不要再启用
+ * ══════════════════════════════════════════════════════════════
+ * 上面那句「这个方法只服务二级页面，无需调用栈判定」是**错的**。
+ * 解码后 getSecondPageRadiusValue() 共有 10 处调用方：
+ *   VivoQSConnectGroupEditView（连接区编辑）
+ *   AbstractLibraryPanel ×3（组件库面板）
+ *   FakeWifiDetailLayout / FakeBluetoothDetailLayout
+ *   CellularDetailLayout / FakeCarsicknessDetailLayout
+ *   VivoQSFragment / VivoQSCenterPluginImpl / BaseDetailLayout
+ * 改这一处 = 连接区、WiFi、蓝牙、蜂窝、组件库的二级页面圆角全被改小。
+ * 用户已明确指出「长按连接区组件展开的圆角被你调小了」。
+ *
+ * ⇒ 安装调用已从 PluginLoaderProbe 删除。
+ *   正确做法见 CcDetailRadiusMatch：hook 每个 View 实例的
+ *   VivoEffectLinearLayout.setCustomRadius(FF) 入参，
+ *   只命中父链上有 BaseDetailLayout 的页面。
  *
  * ══════════════════════════════════════════════════════════════
  * 值来源（dp → px）
  * ══════════════════════════════════════════════════════════════
- * 目标值应与 CcMediaFilletValue.MEDIA_DP 一致（28dp）。
+ * 目标值应与 CcTileRadiusHook.TARGET_DP 一致（28dp）。
  */
 final class CcSecondPageRadius {
 

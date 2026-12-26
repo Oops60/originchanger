@@ -454,6 +454,12 @@ final class CcMediaLayout {
     }
 
     private static void appendText(String name, String line) {
+        // ⚠ 2026-12-26 止血：这些落盘日志都是排查期的诊断输出，
+        // 其中 diagt.log 由每帧的 dumpIconTree 追加，实测已涨到 204MB，
+        // 加上 liquidspring 的 scale-call(60MB) 等共 264MB，持续写盘会拖垮
+        // SystemUI 甚至把 /data 写满（该目录 /data 已用 94%）。
+        // 全部诊断输出在此统一关闭；需要排查时改 true 即可恢复。
+        if (!DIAG_LOG) return;
         try {
             java.io.File dir = new java.io.File(
                     "/data/user_de/0/com.android.systemui/batteryhollow/");
@@ -468,6 +474,9 @@ final class CcMediaLayout {
         } catch (Throwable ignored) {
         }
     }
+
+    /** 诊断落盘总开关（关：不再产生 cornerfix/rectlog/nativebg/diagt/btnscale 等日志）。 */
+    private static final boolean DIAG_LOG = false;
 
     private static final String CLS_CONTROLLER =
             "com.vivo.systemuiplugin.systemui.qs.VivoQs4x2MixWidgetController";
@@ -904,9 +913,13 @@ final class CcMediaLayout {
             // 🔍 全量树诊断：把每个 prev/next/play ImageView 的真实状态写出来。
             //   绕过 IDNAME_CACHE，直接读 getId + getResourceEntryName，
             //   避免「第一次查失败后被缓存成空串 → 永远判为非媒体按钮」的坑。
-            try {
-                dumpIconTree(anchor.getRootView(), 0, "diagt.log");
-            } catch (Throwable ignored) {
+            //   ⚠ 已关闭：该调用在每帧更新路径里，dump 整棵树并追加写盘，
+            //   实测 diagt.log 涨到 204MB，是 SystemUI 卡死/崩溃的元凶之一。
+            if (DIAG_LOG) {
+                try {
+                    dumpIconTree(anchor.getRootView(), 0, "diagt.log");
+                } catch (Throwable ignored) {
+                }
             }
             // 🔍 诊断：直接从 BtnRow 读三个按钮容器的 scale/translation/width
             try {
@@ -1891,4 +1904,3 @@ final class CcMediaLayout {
         }
     }
 }
-
