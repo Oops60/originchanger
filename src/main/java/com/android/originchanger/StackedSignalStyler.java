@@ -4,6 +4,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -48,21 +49,24 @@ final class StackedSignalStyler {
     /** 总开关 */
     private static final boolean ENABLED = true;
 
-    /* ---- 几何（dp）---- */
-    private static final float VIEW_W_DP = 15f;
+    /* ---- 几何（dp）---- 取自主题包 vivo_stacked_*.png（49×36px @3x）实测 */
+    private static final float VIEW_W_DP = 16.33f;
     private static final float VIEW_H_DP = 12f;
-    private static final float BAR_W_DP = 2.6f;
-    private static final float PITCH_DP = 4.13f;
-    private static final float X0_DP = 0.2f;
-    private static final float INACTIVE_ALPHA = 0.329f;   // 旧设计 DIM_ALPHA=84
-    /**
-     * 旧设计「四个感叹号」的几何（px@4x → dp），整体等比缩进 15×12dp 槽位：
-     * 上排 4 根递增圆头竖条 {15.4,20.1,24.8,29.5}px，下排 4 个等大圆点（只表亮/暗）。
-     */
-    private static final float[] BAR_H_DP = {3.73f, 4.87f, 6.01f, 7.15f};
-    private static final float BAR_BASE_DP = 7.15f;
-    private static final float DOT_DP = 2.6f;
-    private static final float DOT_TOP_DP = 8.85f;
+    private static final float BAR_W_DP = 2.8f;
+    private static final float PITCH_DP = 4.44f;
+    private static final float X0_DP = 0f;
+    private static final float INACTIVE_ALPHA = 70f / 255f;   // 主题包里未点亮条 alpha=70
+    /** 上排 4 根递增圆头竖条：11/14/18/22 px @3x → dp，底边在 21px = 7.0dp */
+    private static final float[] BAR_H_DP = {3.67f, 4.67f, 6.0f, 7.33f};
+    private static final float BAR_BASE_DP = 7.0f;
+    /** 下排 4 个等大圆点：y 26..35px @3x → 8.67..11.67dp */
+    private static final float DOT_DP = 3.0f;
+    private static final float DOT_TOP_DP = 8.67f;
+    /** 单卡（无下排点）：条占满 0..12dp，18/23/29/36px @3x */
+    private static final float[] SINGLE_H_DP = {6.0f, 7.67f, 9.67f, 12.0f};
+    private static final float SINGLE_BASE_DP = 11.67f;
+    /** 信号条与网络类型标签之间的缝（dp） */
+    private static final float LABEL_GAP_DP = 1.5f;
 
     static final int MODE_SINGLE = 0;
     static final int MODE_TOP = 1;
@@ -74,6 +78,9 @@ final class StackedSignalStyler {
     private static final java.util.concurrent.atomic.AtomicInteger DRAWN = new java.util.concurrent.atomic.AtomicInteger();
 
     private static Field fIsStacked, fIsSingle, fIsVirtual, fDisplayLevel, fSlot;
+    /** 槽位 → 网络类型标签键（5G / 4G+ / 5GA ...），来自 StackedEntry.networkTypeDescRes */
+    private static final String[] SLOT_LABEL = new String[2];
+    private static volatile String TOP_LABEL;
 
     static void install(XposedInterface xposed, ClassLoader cl, SignalStyler.LogSink sink) {
         if (!ENABLED) return;
@@ -117,6 +124,33 @@ final class StackedSignalStyler {
                 });
                 sink.log(Log.INFO, TAG, "hooked " + CLS_SIGNAL + ".refreshStackedForTheme (stacked)");
             } catch (Throwable ignored) {
+            }
+
+            // 网络类型标签（5G / 4G / 5GA ...）：系统在堆叠模式下把独立的
+            // vivo_simple_network_type 槽位整个隐藏了，所以从 applyState 的
+            // StackedEntry.networkTypeDescRes 拿类型文案，自己画在图标右侧。
+            try {
+                Class<?> viewCls = Class.forName(
+                        "com.vivo.systemui.statusbar.pipeline.mobile.ui.view.StackedStatusBarMobileView", false, cl);
+                Class<?> stateCls = Class.forName(
+                        "com.vivo.systemui.statusbar.pipeline.mobile.ui.viewmodel.StackedMobileIconState", false, cl);
+                Method applyState = viewCls.getDeclaredMethod("applyState", stateCls);
+                xposed.hook(applyState).intercept(new XposedInterface.Hooker() {
+                    @Override
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        Object result = chain.proceed();
+                        try {
+                            Object[] args = chain.getArgs().toArray();
+                            if (args.length > 0) onState(chain.getThisObject(), args[0], sink);
+                        } catch (Throwable t) {
+                            Safety.fail("stacked-state", t);
+                        }
+                        return result;
+                    }
+                });
+                sink.log(Log.INFO, TAG, "hooked StackedStatusBarMobileView.applyState (stacked label)");
+            } catch (Throwable t) {
+                sink.log(Log.WARN, TAG, "stacked applyState hook skip: " + t);
             }
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "stacked signal hook skip: " + t);
@@ -192,6 +226,7 @@ final class StackedSignalStyler {
         int c = StatusBarColor.resolve(iv);
         if (c == 0) c = sampleColor(iv.getDrawable());
         d.color = c;
+        d.label = (mode == MODE_BOTTOM) ? null : TOP_LABEL;
 
         int n = DBG.getAndIncrement();
         if (n < 24) {
@@ -233,12 +268,13 @@ final class StackedSignalStyler {
         return Color.WHITE;
     }
 
-    /** 4 根圆头竖条，画布 = 原生 15×12dp 槽位 */
+    /** 4 根圆头竖条 + 右侧网络类型标签，画布 = 原生 15×12dp 槽位（标签在右侧另占宽度） */
     private static final class BarsDrawable extends Drawable {
         int mode;
         int level;
         int color = Color.WHITE;
         float density;
+        String label;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
 
@@ -248,9 +284,15 @@ final class StackedSignalStyler {
             this.density = density;
         }
 
+        float labelWidthDp() {
+            if (label == null || mode == MODE_BOTTOM) return 0f;
+            SignalLabelPaths.Glyph g = SignalLabelPaths.MAP.get(label);
+            return g == null ? 0f : g.widthDp;
+        }
+
         @Override
         public int getIntrinsicWidth() {
-            return Math.round(VIEW_W_DP * density);
+            return Math.round((VIEW_W_DP + LABEL_GAP_DP + labelWidthDp()) * density);
         }
 
         @Override
@@ -268,8 +310,9 @@ final class StackedSignalStyler {
             }
             float boxW = VIEW_W_DP * density;
             float boxH = VIEW_H_DP * density;
-            float s = Math.min(b.width() / boxW, b.height() / boxH);
-            float ox = b.left + (b.width() - boxW * s) / 2f;
+            float totalW = (VIEW_W_DP + LABEL_GAP_DP + labelWidthDp()) * density;
+            float s = Math.min(b.width() / totalW, b.height() / boxH);
+            float ox = b.left + (b.width() - totalW * s) / 2f;
             float oy = b.top + (b.height() - boxH * s) / 2f;
 
             float rad = BAR_W_DP / 2f;
@@ -287,17 +330,29 @@ final class StackedSignalStyler {
                 }
                 return;
             }
-            float baseY = (mode == MODE_SINGLE)
-                    ? (VIEW_H_DP + BAR_H_DP[3]) / 2f     // 单卡：整块垂直居中
-                    : BAR_BASE_DP;
+            float baseY = (mode == MODE_SINGLE) ? SINGLE_BASE_DP : BAR_BASE_DP;
             for (int i = 0; i < 4; i++) {
-                float h = BAR_H_DP[i];
+                float h = (mode == MODE_SINGLE) ? SINGLE_H_DP[i] : BAR_H_DP[i];
                 float x = X0_DP + i * PITCH_DP;
                 paint.setColor(color);
                 paint.setAlpha(i < level ? 255 : Math.round(255 * INACTIVE_ALPHA));
                 rect.set(ox + x * k, oy + (baseY - h) * k,
                         ox + (x + BAR_W_DP) * k, oy + baseY * k);
                 canvas.drawRoundRect(rect, rad * k, rad * k, paint);
+            }
+            // 网络类型标签（5G / 4G / 5GA ...）：矢量路径，画在信号条右侧
+            if (label != null && mode != MODE_BOTTOM) {
+                SignalLabelPaths.Glyph g = SignalLabelPaths.MAP.get(label);
+                if (g != null) {
+                    Path[] ps = pathsFor(label);
+                    paint.setColor(color);
+                    paint.setAlpha(255);
+                    canvas.save();
+                    canvas.translate(ox + (VIEW_W_DP + LABEL_GAP_DP) * k, oy);
+                    canvas.scale(k, k);
+                    for (Path p : ps) canvas.drawPath(p, paint);
+                    canvas.restore();
+                }
             }
         }
 
@@ -312,6 +367,105 @@ final class StackedSignalStyler {
         @Override
         public int getOpacity() {
             return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    // ---------------------------------------------------------------- 标签
+
+    private static final java.util.Map<String, Path[]> PATHS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static Path[] pathsFor(String key) {
+        Path[] ps = PATHS.get(key);
+        if (ps != null) return ps;
+        SignalLabelPaths.Glyph g = SignalLabelPaths.MAP.get(key);
+        if (g == null) return new Path[0];
+        ps = new Path[g.paths.length];
+        for (int i = 0; i < g.paths.length; i++) {
+            ps[i] = SvgPath.parse(g.paths[i]);
+        }
+        PATHS.put(key, ps);
+        return ps;
+    }
+
+    private static int intField(Object o, String name) {
+        try {
+            Field f = o.getClass().getDeclaredField(name);
+            f.setAccessible(true);
+            return f.getInt(o);
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** 把「5G / 4G LTE / 5G+ / H+ ...」归一成 SignalLabelPaths 的键 */
+    private static String labelKey(String text) {
+        if (text == null) return null;
+        String s = text.trim().toUpperCase(java.util.Locale.ROOT).replace(" ", "");
+        if (s.isEmpty()) return null;
+        if (s.equals("5GA") || s.equals("5G+")) return s;
+        if (s.equals("4G+")) return "4G+";
+        if (s.equals("H+")) return "H+";
+        if (s.equals("1X")) return "1X";
+        if (s.startsWith("5G")) return "5G";
+        if (s.startsWith("4G") || s.equals("LTE")) return "4G";
+        if (s.equals("3G")) return "3G";
+        if (s.equals("2G")) return "2G";
+        if (s.equals("H")) return "H";
+        if (s.equals("E") || s.equals("EDGE")) return "E";
+        if (s.equals("G") || s.equals("GPRS")) return "G";
+        return null;
+    }
+
+    /** applyState 里拿到每张卡的网络类型文案，存成标签键并刷新两行的 drawable */
+    private static void onState(Object viewObj, Object state, SignalStyler.LogSink sink) {
+        if (!(viewObj instanceof View) || state == null) return;
+        View view = (View) viewObj;
+        try {
+            Object entries = state.getClass().getMethod("getEntries").invoke(state);
+            if (!(entries instanceof java.util.List)) return;
+            java.util.List<?> list = (java.util.List<?>) entries;
+            java.util.Arrays.fill(SLOT_LABEL, null);
+            String top = null;
+            StringBuilder dbg = new StringBuilder();
+            for (Object e : list) {
+                if (e == null) continue;
+                int slot = intField(e, "slotIndex");
+                int desc = intField(e, "networkTypeDescRes");
+                String txt = "";
+                if (desc != 0) {
+                    try {
+                        txt = view.getContext().getString(desc);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                String key = labelKey(txt);
+                if (slot >= 0 && slot < 2) SLOT_LABEL[slot] = key;
+                if (top == null) top = key;
+                dbg.append(" slot=").append(slot).append(" desc=").append(txt).append(" key=").append(key);
+            }
+            TOP_LABEL = top;
+            if (DBG.getAndIncrement() < 12) {
+                sink.log(Log.INFO, TAG, "stacked state label top=" + top + dbg);
+            }
+
+            // 类型变了但等级没变时 applyLevelInternal 不会再走，这里主动刷新两行
+            int id1 = view.getResources().getIdentifier(
+                    "vivo_stacked_mobile_row1", "id", "com.android.systemui");
+            int id2 = view.getResources().getIdentifier(
+                    "vivo_stacked_mobile_row2", "id", "com.android.systemui");
+            for (int id : new int[]{id1, id2}) {
+                if (id == 0) continue;
+                View r = view.findViewById(id);
+                if (!(r instanceof ImageView)) continue;
+                BarsDrawable d = OURS.get(r);
+                if (d != null) {
+                    d.label = (d.mode == MODE_BOTTOM) ? null : TOP_LABEL;
+                    ((ImageView) r).setImageDrawable(d);
+                }
+            }
+        } catch (Throwable t) {
+            Safety.fail("stacked-state-parse", t);
         }
     }
 }
