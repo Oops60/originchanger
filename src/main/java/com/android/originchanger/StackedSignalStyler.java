@@ -49,22 +49,28 @@ final class StackedSignalStyler {
     /** 总开关 */
     private static final boolean ENABLED = true;
 
-    /* ---- 几何（dp）---- 取自主题包 vivo_stacked_*.png（49×36px @3x）实测 */
-    private static final float VIEW_W_DP = 16.33f;
-    private static final float VIEW_H_DP = 12f;
-    private static final float BAR_W_DP = 2.8f;
-    private static final float PITCH_DP = 4.44f;
+    /* ---- 几何（dp）----
+     * 与经典模式 hook 的 StackedBarsDrawable 逐像素一致（用户要求「堆叠样式要跟经典
+     * hook 长得一模一样」）：经典设计 px@4x → dp（÷4）。
+     *   条宽 13、pitch 20.7、条高 15.4/20.1/24.8/29.5、圆点 13、行距 7、块 75.1×49.5
+     *   → 3.25 / 5.175 / 3.85,5.025,6.2,7.375 / 3.25 / 1.75 / 18.775×12.375
+     * 不要再按主题包 vivo_stacked_*.png（49×36 @3x）取值：那套 2.8dp 细条被用户判为不好看。
+     */
+    private static final float VIEW_W_DP = 18.775f;   // PITCH*3 + BAR_W = 75.1px @4x
+    private static final float VIEW_H_DP = 12.375f;   // BAR_H[3] + ROW_GAP + DOT = 49.5px @4x
+    private static final float BAR_W_DP = 3.25f;
+    private static final float PITCH_DP = 5.175f;
     private static final float X0_DP = 0f;
-    private static final float INACTIVE_ALPHA = 70f / 255f;   // 主题包里未点亮条 alpha=70
-    /** 上排 4 根递增圆头竖条：11/14/18/22 px @3x → dp，底边在 21px = 7.0dp */
-    private static final float[] BAR_H_DP = {3.67f, 4.67f, 6.0f, 7.33f};
-    private static final float BAR_BASE_DP = 7.0f;
-    /** 下排 4 个等大圆点：y 26..35px @3x → 8.67..11.67dp */
-    private static final float DOT_DP = 3.0f;
-    private static final float DOT_TOP_DP = 8.67f;
-    /** 单卡（无下排点）：条占满 0..12dp，18/23/29/36px @3x */
-    private static final float[] SINGLE_H_DP = {6.0f, 7.67f, 9.67f, 12.0f};
-    private static final float SINGLE_BASE_DP = 11.67f;
+    private static final float INACTIVE_ALPHA = 84f / 255f;   // 旧设计 DIM_ALPHA=84
+    /** 上排 4 根递增圆头竖条：15.4/20.1/24.8/29.5 px @4x → dp */
+    private static final float[] BAR_H_DP = {3.85f, 5.025f, 6.2f, 7.375f};
+    private static final float BAR_BASE_DP = 7.375f;
+    /** 下排 4 个等大圆点：行距 7px → y 9.125..12.375dp */
+    private static final float DOT_DP = 3.25f;
+    private static final float DOT_TOP_DP = 9.125f;
+    /** 单卡（无下排点）：同一组条垂直居中（topOffset = (12.375-7.375)/2 = 2.5dp） */
+    private static final float[] SINGLE_H_DP = {3.85f, 5.025f, 6.2f, 7.375f};
+    private static final float SINGLE_BASE_DP = 9.875f;
     /** 信号条与网络类型标签之间的缝（dp） */
     private static final float LABEL_GAP_DP = 1.5f;
 
