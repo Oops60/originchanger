@@ -259,6 +259,18 @@ public class OriginChangerModule extends XposedModule {
             Safety.fail("signal-install", t);
         }
 
+        // 3b) 原生堆叠信号（双卡）自绘：只换两个 row 的 drawable，槽位/宽度不变
+        try {
+            StackedSignalStyler.install(this, cl, new SignalStyler.LogSink() {
+                @Override
+                public void log(int priority, String tag, String msg) {
+                    OriginChangerModule.this.log(priority, tag, msg);
+                }
+            });
+        } catch (Throwable t) {
+            Safety.fail("stacked-signal-install", t);
+        }
+
         // 4) 状态栏两侧内容向内收（iOS 风格），与下拉头部共用同一 inset 源防错位
         try {
             StatusBarInsets.install(this, cl, new SignalStyler.LogSink() {
