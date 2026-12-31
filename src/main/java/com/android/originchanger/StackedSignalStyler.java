@@ -51,24 +51,33 @@ final class StackedSignalStyler {
     /* ---- 几何（dp）---- */
     private static final float VIEW_W_DP = 15f;
     private static final float VIEW_H_DP = 12f;
-    private static final float BAR_W_DP = 2.2f;
-    private static final float PITCH_DP = 4.0f;
-    private static final float X0_DP = 0.395f;
-    private static final float ROW_GAP_DP = 1.2f;
-    private static final float INACTIVE_ALPHA = 0.26f;
-    /** 4 根条的高度占比（取自原生：3.2 / 4.9 / 6.5 / 8.5） */
-    private static final float[] FRAC = {0.376f, 0.576f, 0.765f, 1.0f};
+    private static final float BAR_W_DP = 2.6f;
+    private static final float PITCH_DP = 4.13f;
+    private static final float X0_DP = 0.2f;
+    private static final float INACTIVE_ALPHA = 0.329f;   // 旧设计 DIM_ALPHA=84
+    /**
+     * 旧设计「四个感叹号」的几何（px@4x → dp），整体等比缩进 15×12dp 槽位：
+     * 上排 4 根递增圆头竖条 {15.4,20.1,24.8,29.5}px，下排 4 个等大圆点（只表亮/暗）。
+     */
+    private static final float[] BAR_H_DP = {3.73f, 4.87f, 6.01f, 7.15f};
+    private static final float BAR_BASE_DP = 7.15f;
+    private static final float DOT_DP = 2.6f;
+    private static final float DOT_TOP_DP = 8.85f;
 
     static final int MODE_SINGLE = 0;
     static final int MODE_TOP = 1;
     static final int MODE_BOTTOM = 2;
 
     private static final Map<View, BarsDrawable> OURS = new IdentityHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicInteger DBG = new java.util.concurrent.atomic.AtomicInteger();
+    private static SignalStyler.LogSink SINK;
+    private static final java.util.concurrent.atomic.AtomicInteger DRAWN = new java.util.concurrent.atomic.AtomicInteger();
 
     private static Field fIsStacked, fIsSingle, fIsVirtual, fDisplayLevel, fSlot;
 
     static void install(XposedInterface xposed, ClassLoader cl, SignalStyler.LogSink sink) {
         if (!ENABLED) return;
+        SINK = sink;
         try {
             Class<?> cls = Class.forName(CLS_SIGNAL, false, cl);
             fIsStacked = field(cls, "mIsStacked");
@@ -184,6 +193,14 @@ final class StackedSignalStyler {
         if (c == 0) c = sampleColor(iv.getDrawable());
         d.color = c;
 
+        int n = DBG.getAndIncrement();
+        if (n < 24) {
+            sink.log(Log.INFO, TAG, "stacked draw mode=" + mode + " level=" + level
+                    + " row=" + rowIndex(iv) + " slot=" + integer(fSlot, self)
+                    + " w=" + d.getIntrinsicWidth() + " h=" + d.getIntrinsicHeight()
+                    + " color=" + Integer.toHexString(c) + " stacked=" + stacked + " single=" + single);
+        }
+
         iv.setImageDrawable(d);
     }
 
@@ -245,36 +262,42 @@ final class StackedSignalStyler {
         public void draw(Canvas canvas) {
             Rect b = getBounds();
             if (b.width() <= 0 || b.height() <= 0) return;
+            if (DRAWN.getAndIncrement() < 8 && SINK != null) {
+                SINK.log(Log.INFO, TAG, "BarsDrawable.draw bounds=" + b.width() + "x" + b.height()
+                        + " density=" + density + " mode=" + mode + " level=" + level);
+            }
             float boxW = VIEW_W_DP * density;
             float boxH = VIEW_H_DP * density;
             float s = Math.min(b.width() / boxW, b.height() / boxH);
             float ox = b.left + (b.width() - boxW * s) / 2f;
             float oy = b.top + (b.height() - boxH * s) / 2f;
 
-            float rowH = (VIEW_H_DP - ROW_GAP_DP) / 2f;
-            float topY, bottomY;
-            if (mode == MODE_TOP) {
-                topY = 0f;
-                bottomY = rowH;
-            } else if (mode == MODE_BOTTOM) {
-                topY = VIEW_H_DP - rowH;
-                bottomY = VIEW_H_DP;
-            } else {
-                topY = 0f;
-                bottomY = VIEW_H_DP;
-            }
-            float span = bottomY - topY;
             float rad = BAR_W_DP / 2f;
+            float k = s * density;   // dp → px
 
+            // 旧设计「四个感叹号」：上排 4 根递增圆头竖条，双卡下排 4 个等大圆点（只表亮/暗）
+            if (mode == MODE_BOTTOM) {
+                for (int i = 0; i < 4; i++) {
+                    float x = X0_DP + i * PITCH_DP;
+                    paint.setColor(color);
+                    paint.setAlpha(i < level ? 255 : Math.round(255 * INACTIVE_ALPHA));
+                    rect.set(ox + x * k, oy + DOT_TOP_DP * k,
+                            ox + (x + DOT_DP) * k, oy + (DOT_TOP_DP + DOT_DP) * k);
+                    canvas.drawRoundRect(rect, DOT_DP / 2f * k, DOT_DP / 2f * k, paint);
+                }
+                return;
+            }
+            float baseY = (mode == MODE_SINGLE)
+                    ? (VIEW_H_DP + BAR_H_DP[3]) / 2f     // 单卡：整块垂直居中
+                    : BAR_BASE_DP;
             for (int i = 0; i < 4; i++) {
-                float h = span * FRAC[i];
+                float h = BAR_H_DP[i];
                 float x = X0_DP + i * PITCH_DP;
-                rect.set(ox + x * s, oy + (bottomY - h) * s,
-                        ox + (x + BAR_W_DP) * s, oy + bottomY * s);
                 paint.setColor(color);
-                boolean lit = i < level;
-                paint.setAlpha(lit ? 255 : Math.round(255 * INACTIVE_ALPHA));
-                canvas.drawRoundRect(rect, rad * s, rad * s, paint);
+                paint.setAlpha(i < level ? 255 : Math.round(255 * INACTIVE_ALPHA));
+                rect.set(ox + x * k, oy + (baseY - h) * k,
+                        ox + (x + BAR_W_DP) * k, oy + baseY * k);
+                canvas.drawRoundRect(rect, rad * k, rad * k, paint);
             }
         }
 
