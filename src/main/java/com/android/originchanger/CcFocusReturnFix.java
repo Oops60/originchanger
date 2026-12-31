@@ -14,7 +14,7 @@ import io.github.libxposed.api.XposedInterface;
  * 机制：VivoFocusModeDetailLayout.hideWithAnim() 会把一级真实胶囊 mFrom 隐藏，
  * 由 FocusItemListView 里的假胶囊 mFakeItem 播放收起动画；假胶囊终点矩形宽高
  * 是写死的原生资源 VivoFocusDetailItemView.groupWidth / groupHeight
- * （0x77071fb0 / 0x77071fb3，经 getFixedDimensionPixelOffset 读取，未经我们的
+ * （0x77071fb7 / 0x77071fba，经 getFixedDimensionPixelOffset 读取，未经我们的
  * CcGridTuner 定制），而真实胶囊是定制后的尺寸，交接瞬间大小/位置不一致而跳变。
  * 修法：hideWithAnim() 执行前，把 mFakeItem.groupWidth/groupHeight 改成
  * 一级真实胶囊 mFrom（getIconWithBackground() 背景 View）的实测宽高。

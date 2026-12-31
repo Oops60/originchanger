@@ -519,15 +519,15 @@ final class StandaloneConnectCard {
      *  iconFrame
      *    0 VivoEffectSimpleView                  背板
      *    1 VivoEffectRelativeLayout              卡片布局
-     *        0 RelativeLayout 0x770b08ed         top_group_content
-     *            0 FrameLayout 0x770b08ec        ← topContainer（槽位 0）
+     *        0 RelativeLayout 0x770b091c         top_group_content
+     *            0 FrameLayout 0x770b091b        ← topContainer（槽位 0）
      *            1 VivoQSLabelTextView
      *            2 FrameLayout 0xffffffff        ← 幽灵格
      *            3 FrameLayout 0xffffffff        ← 幽灵格
-     *        1 View 0x770b0245                   分隔线
-     *        2 FrameLayout 0x770b0119            bottom_layout
-     *            0 FrameLayout 0x770b00fc        ← blContainer（槽位 1）
-     *            1 FrameLayout 0x770b0129        ← brContainer（槽位 2）
+     *        1 View 0x770b0252                   分隔线
+     *        2 FrameLayout 0x770b011c            bottom_layout
+     *            0 FrameLayout 0x770b00ff        ← blContainer（槽位 1）
+     *            1 FrameLayout 0x770b012c        ← brContainer（槽位 2）
      *
      * ⚠ 关键：top_group_content 里那 2 个「无 id」的 FrameLayout
      *   也会渲染图标。getTileContainerByIndex(0) 只返回第一个，
@@ -565,7 +565,7 @@ final class StandaloneConnectCard {
         android.view.ViewGroup cardLayout = null;
         for (int i = 0; i < frame.getChildCount(); i++) {
             View c = frame.getChildAt(i);
-            if (c instanceof android.view.ViewGroup && c.getId() == 0x770b06f7) {
+            if (c instanceof android.view.ViewGroup && c.getId() == 0x770b071c) {
                 cardLayout = (android.view.ViewGroup) c;
                 break;
             }
@@ -587,9 +587,9 @@ final class StandaloneConnectCard {
             View c = cardLayout.getChildAt(i);
             if (!(c instanceof android.view.ViewGroup)) continue;
             android.view.ViewGroup g = (android.view.ViewGroup) c;
-            if (c.getId() == 0x770b08ed || looksLikeTopGroup(g)) {
+            if (c.getId() == 0x770b091c || looksLikeTopGroup(g)) {
                 topGroup = g;
-            } else if (c.getId() == 0x770b0119 || g.getChildCount() == 2) {
+            } else if (c.getId() == 0x770b011c || g.getChildCount() == 2) {
                 bottom = g;
             }
         }

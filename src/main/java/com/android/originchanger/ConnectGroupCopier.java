@@ -223,13 +223,13 @@ final class ConnectGroupCopier {
             // ══════════════════════════════════════════════════════
             // 关键（2026-12-09 dump 实证）
             // ══════════════════════════════════════════════════════
-            //  top_group_content (id 0x770b08ed) 里其实有 3 个 FrameLayout：
-            //      0  FrameLayout id=0x770b08ec   ← 这是 topContainer
+            //  top_group_content (id 0x770b091c) 里其实有 3 个 FrameLayout：
+            //      0  FrameLayout id=0x770b091b   ← 这是 topContainer
             //      1  VivoQSLabelTextView
             //      2  FrameLayout id=0xffffffff   ← 幽灵容器（无 id）
             //      3  FrameLayout id=0xffffffff   ← 幽灵容器（无 id）
             //  blContainer/brContainer 字段指向 bottom_layout 里的两个
-            //  (id 0x770b00fc / 0x770b0129)，也已隐藏。
+            //  (id 0x770b00ff / 0x770b012c)，也已隐藏。
             //
             //  但 top_group_content 里那 2 个无 id 的 FrameLayout 仍在
             //  VISIBLE 状态 → 屏幕上多出圆图标。
@@ -240,11 +240,11 @@ final class ConnectGroupCopier {
                 // iconFrame
                 //   0 VivoEffectSimpleView
                 //   1 VivoEffectRelativeLayout       ← 卡片布局
-                //       0 RelativeLayout 0x770b08ed  ← top_group_content（横向 3 个格）
-                //           0 FrameLayout 0x770b08ec  ← topContainer
+                //       0 RelativeLayout 0x770b091c  ← top_group_content（横向 3 个格）
+                //           0 FrameLayout 0x770b091b  ← topContainer
                 //           2 FrameLayout 无 id       ← 幽灵
                 //           3 FrameLayout 无 id       ← 幽灵
-                //       2 FrameLayout 0x770b0119      ← bottom_layout
+                //       2 FrameLayout 0x770b011c      ← bottom_layout
                 for (int i = 0; i < frame.getChildCount(); i++) {
                     View lvl1 = frame.getChildAt(i);
                     if (!(lvl1 instanceof ViewGroup)) continue;
@@ -254,8 +254,8 @@ final class ConnectGroupCopier {
                         if (!(lvl2 instanceof ViewGroup)) continue;
                         ViewGroup g2 = (ViewGroup) lvl2;
                         int g2id = g2.getId();
-                        // 只处理 top_group_content（0x770b08ed）
-                        if (g2id != 0x770b08ed) continue;
+                        // 只处理 top_group_content（0x770b091c）
+                        if (g2id != 0x770b091c) continue;
                         for (int k = 0; k < g2.getChildCount(); k++) {
                             View sub = g2.getChildAt(k);
                             if (!(sub instanceof android.view.ViewGroup)) continue;
@@ -263,7 +263,7 @@ final class ConnectGroupCopier {
                             int id = sub.getId();
                             // 只保留对应槽位的容器，其余全隐藏。
                             // top_group_content 里 3 个 FrameLayout 的顺序
-                            // 就是槽位 0/1/2（第 0 个有 id 0x770b08ec）。
+                            // 就是槽位 0/1/2（第 0 个有 id 0x770b091b）。
                             boolean isKept = (k == keepIndex);
                             if (!isKept) {
                                 sub.setVisibility(View.INVISIBLE);

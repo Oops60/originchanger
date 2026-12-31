@@ -89,7 +89,7 @@ final class CcGroupExpand {
 
     /** 连接组成员存设置时的键名（资源 vivo_super_qs_connect_group_tiles 同名）。 */
     private static final String PREF_CONNECT_TILES = "vivo_super_qs_connect_group_tiles";
-    /** 资源 string vivo_super_qs_connect_group_tiles (0x77130b36) 的值。 */
+    /** 资源 string vivo_super_qs_connect_group_tiles (0x77130b64) 的值。 */
     private static final String[] CONNECT_GROUP_RESOURCE_DEFAULT = {
             "wifi", "cellular", "bluetooth", "offline",
             "nfc", "hotspot", "vivo_share", "data_switch"};
@@ -2388,13 +2388,13 @@ final class CcGroupExpand {
     /**
      * 取连接组内小磁贴的边长（像素）。
      *
-     * 0x77071fdd = dimen vivo_super_qs_tile_size_1x1_connect_group_item_width = 46dp，
+     * 0x7707200f = dimen vivo_super_qs_tile_size_1x1_connect_group_item_width = 46dp，
      * 直接读资源即可，不必绕 QsUtils。取不到时按 46dp 换算兜底。
      */
     private static int childItemSizePx(android.view.View any) {
         try {
             android.content.res.Resources res = any.getContext().getResources();
-            int px = res.getDimensionPixelSize(0x77071fdd);
+            int px = res.getDimensionPixelSize(0x7707200f);
             if (px > 0) return px;
         } catch (Throwable ignored) {
         }
@@ -2561,8 +2561,8 @@ final class CcGroupExpand {
             }
         }
         if (out.isEmpty()) {
-            // 设置里为空时，vivo 会回落到**资源** string 0x77130b36
-            // （getConnectGroupTileValue 的 smali L2393-2440：为空 -> ctx.getString(0x77130b36)），
+            // 设置里为空时，vivo 会回落到**资源** string 0x77130b64
+            // （getConnectGroupTileValue 的 smali L2393-2440：为空 -> ctx.getString(0x77130b64)），
             // 该资源 = wifi,cellular,bluetooth,offline,nfc,hotspot,vivo_share,data_switch。
             //
             // 注意不要用 "wifi,cellular,offline" —— 那是 sps=true 分支的硬编码值

@@ -27,7 +27,7 @@ import io.github.libxposed.api.XposedInterface;
  * ══════════════════════════════════════════════════════════════
  * 为什么改这里（而不是改全局资源）
  * ══════════════════════════════════════════════════════════════
- * 曾试过 hook QsUtils.getFixedDimensionPixelSize(0x77071dcf)：
+ * 曾试过 hook QsUtils.getFixedDimensionPixelSize(0x77071dd2)：
  *   · 能改，但是**全局资源**，所有磁贴一起变，无法单独控制
  *   · 而且 4dp 实验证明系统接受任意值，不是固定档位
  *

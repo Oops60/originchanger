@@ -10,7 +10,7 @@ import io.github.libxposed.api.XposedInterface;
  * 把控制中心内容整体下移。
  *
  * ── 为什么不用 grid_inset_top ──────────────────────────
- * vivo_super_qs_grid_wrapper_inset_top（0x77071f59）实测改到 60dp 后，
+ * vivo_super_qs_grid_wrapper_inset_top（0x77071f8b）实测改到 60dp 后，
  * 网格起点仍然停在 y=452px，纹丝不动。uiautomator 显示真正的起点由
  * vivo_super_qs_container 里的 rv_first_container（LinearLayout）决定：
  *

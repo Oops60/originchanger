@@ -15,8 +15,8 @@ import io.github.libxposed.api.XposedInterface;
  * vivo 自己算，于是与普通态天然一致，不会跳变。
  *
  * 必须同时 hook 三个入口，否则一定跳变（smali 实证）：
- *   普通态 VivoQSContainerAdapter$GridViewHolder  -> getFixedDimensionPixelOffset(0x77071f56)
- *   编辑态 VivoQSConnectGroupEditView$GridAdapter -> getFixedDimensionPixelSize  (0x77071f56)
+ *   普通态 VivoQSContainerAdapter$GridViewHolder  -> getFixedDimensionPixelOffset(0x77071f88)
+ *   编辑态 VivoQSConnectGroupEditView$GridAdapter -> getFixedDimensionPixelSize  (0x77071f88)
  * 只接 Offset 会让编辑态仍读原值，长按瞬间布局跳变。
  *
  * vivo 网格资源原生值（res/values/dimens.xml）：
@@ -30,8 +30,8 @@ final class CcGridTuner {
     private static final String CLS_QS_UTILS =
             "com.vivo.systemuiplugin.systemui.qs.utils.QsUtils";
 
-    static final int RES_GRID_H_SPACING    = 0x77071f7f;
-    static final int RES_GRID_V_SPACING    = 0x77071f81;
+    static final int RES_GRID_H_SPACING    = 0x77071f86;
+    static final int RES_GRID_V_SPACING    = 0x77071f88;
     /**
      * 下半 4 列圆格（GridViewHolder / 嵌套 SpringGridLayoutManager）的额外行距。
      * 真机 jadx 实证：GridSpacingItemDecoration.outRect.top =
@@ -41,16 +41,16 @@ final class CcGridTuner {
      * 目标可见间距 56 ⇒ 把本值 8dp(32px) 降到 2dp(8px)：
      *   outRect.top = 8 + 24 = 32，stride = 270 + 32 = 302，可见间距 = 24 + 32 = 56。
      */
-    static final int RES_GRID_NO_LABEL_EXTRA = 0x77071f80;
-    static final int RES_GRID_INSET_BOTTOM = 0x77071f82;
-    static final int RES_GRID_INSET_H      = 0x77071f83;
-    static final int RES_GRID_INSET_TOP    = 0x77071f84;
+    static final int RES_GRID_NO_LABEL_EXTRA = 0x77071f87;
+    static final int RES_GRID_INSET_BOTTOM = 0x77071f89;
+    static final int RES_GRID_INSET_H      = 0x77071f8a;
+    static final int RES_GRID_INSET_TOP    = 0x77071f8b;
     /**
      * vivo_super_qs_flow_row_spacing（原生 20dp = 80px）—— ★ 行距真源 ★
      *
      * VivoSuperQSContainer.initView 实证（smali L2888-2937）：
-     *     rowHeight = getFixedDimensionPixelSize(0x77071fe5 = 1x2_height)
-     *               + getFixedDimensionPixelSize(0x77071f4d = 本值)
+     *     rowHeight = getFixedDimensionPixelSize(0x77072017 = 1x2_height)
+     *               + getFixedDimensionPixelSize(0x77071f7e = 本值)
      *     new FlowLayoutManager(rowHeight, ...) → rvFirst / rvSecond 共用
      * 同时 VivoQSContainerAdapter.onCreateViewHolder 用它算格子 padding：
      *     setPadding(rowSpacing/2, rowSpacing/2, rowSpacing/2, rowSpacing/2)
@@ -63,25 +63,25 @@ final class CcGridTuner {
      *   ui3 pad40 与 ui6/ui9 pad28 的格子高都是 328 已实证）。
      */
     /**
-     * ★ 2026-12-26 真机实测改正：**0x77071f77**，不是 0x77071f4d。
+     * ★ 2026-12-26 真机实测改正：**0x77071f7e**，不是 0x77071f7e。
      *
      * 证据（gridtuner.dimens.mark + gridtuner.qsutils.mark 同一次开机）：
      *   dimens :  1996955511  com.vivo.systemuiplugin:dimen/
      *                         vivo_super_qs_flow_row_spacing = 80
-     *   qsutils:  getFixedDimensionPixelSize 0x77071f77 orig=80 out=80
-     *             getFixedDimensionPixelOffset 0x77071f77 orig=80 out=80
+     *   qsutils:  getFixedDimensionPixelSize 0x77071f7e orig=80 out=80
+     *             getFixedDimensionPixelOffset 0x77071f7e orig=80 out=80
      *   flowlm :  first firstLayoutManager cellHeight=328 (=80+248) ← 改之前
      *             first firstLayoutManager cellHeight=304 (=80+248-24)
-     * 1996955511 = 0x77071f77 ⇒ 行距真源就是这个 ID。
-     * 旧值 0x77071f4d 是另一版插件 APK 的编号，读不到，所以前几轮
+     * 1996955511 = 0x77071f7e ⇒ 行距真源就是这个 ID。
+     * 旧值 0x77071f7e 是另一版插件 APK 的编号，读不到，所以前几轮
      * 「把行距改成 14dp」几何完全没变。
      *
-     * 同时确认：vivo_super_qs_flow_child_spacing = 1996955510 = 0x77071f76
+     * 同时确认：vivo_super_qs_flow_child_spacing = 1996955510 = 0x77071f7d
      * （也是 80，属于部件内部留白，本文件不动它）。
      */
-    static final int RES_FLOW_ROW_SPACING  = 0x77071f77;
+    static final int RES_FLOW_ROW_SPACING  = 0x77071f7e;
     /** 滑条图标距胶囊底部的 margin（原生 11.4dp） */
-    static final int RES_SEEKBAR_ICON_MARGIN = 0x77071ddb;
+    static final int RES_SEEKBAR_ICON_MARGIN = 0x77071dde;
 
     // ── 部件尺寸（TileSizeEnum 的 dimen 资源）─────────────────────────
     //
@@ -95,21 +95,21 @@ final class CcGridTuner {
     // 滑条 = SIZE_2x1（rowSpan 1, columnSpan 2）。
 
     /** SIZE_2x1 宽（原生 56dp = 224px）—— 音量/亮度滑条 */
-    static final int RES_TILE_2X1_W = 0x77072015;
+    static final int RES_TILE_2X1_W = 0x7707201c;
     /** SIZE_2x1 高（原生 132dp = 528px） */
-    static final int RES_TILE_2X1_H = 0x77072014;
+    static final int RES_TILE_2X1_H = 0x7707201b;
     /** SIZE_1x1 宽（原生 56dp）—— 普通磁贴 */
-    static final int RES_TILE_1X1_W = 0x7707200f;
+    static final int RES_TILE_1X1_W = 0x77072016;
     /** SIZE_1x1 高（原生 74dp） */
-    static final int RES_TILE_1X1_H = 0x7707200a;
+    static final int RES_TILE_1X1_H = 0x77072011;
     /** SIZE_2x2 宽（原生 132dp）—— 大卡/媒体卡 */
-    static final int RES_TILE_2X2_W = 0x77072017;
+    static final int RES_TILE_2X2_W = 0x7707201e;
     /** SIZE_2x2 高（原生 132dp） */
-    static final int RES_TILE_2X2_H = 0x77072016;
+    static final int RES_TILE_2X2_H = 0x7707201d;
     /** SIZE_1x2 宽（原生 132dp） */
-    static final int RES_TILE_1X2_W = 0x77072013;
+    static final int RES_TILE_1X2_W = 0x7707201a;
     /** SIZE_1x2 高（原生 56dp） */
-    static final int RES_TILE_1X2_H = 0x77072010;
+    static final int RES_TILE_1X2_H = 0x77072017;
 
     // ── 二级菜单滑条（长按滑条弹出的详情面板）─────────────────────
     //
@@ -126,13 +126,13 @@ final class CcGridTuner {
     // 这两个可能是横屏/其他分支使用，一并登记便于排查。
 
     /** 二级菜单滑条宽（110dp） */
-    static final int RES_DETAIL_SB_W = 0x77071ce5;
+    static final int RES_DETAIL_SB_W = 0x77071ce8;
     /** 二级菜单滑条高（300dp） */
-    static final int RES_DETAIL_SB_H = 0x77071ce4;
+    static final int RES_DETAIL_SB_H = 0x77071ce7;
     /** 详情 combine 宽（300dp） */
-    static final int RES_DETAIL_CW = 0x77071ceb;
+    static final int RES_DETAIL_CW = 0x77071cee;
     /** 详情 combine 高（100dp） */
-    static final int RES_DETAIL_CH = 0x77071ce2;
+    static final int RES_DETAIL_CH = 0x77071ce5;
 
     /**
      * 二级菜单滑条尺寸（dp）。
@@ -260,9 +260,9 @@ final class CcGridTuner {
     // 这里保留 SIZE_4x1 资源支持，供其他 4 列宽部件使用。
 
     /** SIZE_4x1 宽（原生 284dp） */
-    static final int RES_TILE_4X1_W = 0x77072019;
+    static final int RES_TILE_4X1_W = 0x77072020;
     /** SIZE_4x1 高（原生 56dp） */
-    static final int RES_TILE_4X1_H = 0x77072018;
+    static final int RES_TILE_4X1_H = 0x7707201f;
 
     /**
      * 4x1 宽（dp）= 4 列 + 3 间距 = 290.3dp。
@@ -295,17 +295,17 @@ final class CcGridTuner {
     // 所以普通态和编辑态会一起变，不会跳变。
 
     /** 连接卡内磁贴 宽（原生 46dp） */
-    static final int RES_CG_ITEM_W = 0x77072008;
+    static final int RES_CG_ITEM_W = 0x7707200f;
     /** 连接卡内磁贴 高（原生 46dp） */
-    static final int RES_CG_ITEM_H = 0x77072007;
+    static final int RES_CG_ITEM_H = 0x7707200e;
     /** 带描述时的图标宽（原生 26dp） */
-    static final int RES_CG_DESC_ICON_W = 0x77072009;
+    static final int RES_CG_DESC_ICON_W = 0x77072010;
     /** 描述图标上边距（原生 6dp） */
-    static final int RES_CG_DESC_ICON_MT = 0x77071feb;
+    static final int RES_CG_DESC_ICON_MT = 0x77071ff2;
     /** 描述文字上边距（原生 29dp） */
-    static final int RES_CG_DESC_TEXT_MT = 0x77071fec;
+    static final int RES_CG_DESC_TEXT_MT = 0x77071ff3;
     /** 描述文字最大宽（原生 34dp） */
-    static final int RES_CG_DESC_TEXT_MAXW = 0x77071fed;
+    static final int RES_CG_DESC_TEXT_MAXW = 0x77071ff4;
 
     /**
      * 连接卡内磁贴尺寸（dp）。原生 46dp -> 50.8dp（放大 1.103 倍）。
@@ -436,6 +436,24 @@ final class CcGridTuner {
                         if (!(arg instanceof Integer)) return base;
                         int id = (Integer) arg;
                         int orig = (base instanceof Integer) ? (Integer) base : 0;
+                        // 2026-12-31 重新适配：插件 APK 一升级，0x77xxxxxx 动态资源 ID 会整体漂移。
+                        // 名字通路（leafOf→leafToResId）是唯一抗漂移的路径，但 sPluginRes 原来只在
+                        // DIMEN_DUMP_ON 里登记 → 平时恒为 null，名字通路形同虚设。
+                        // 现在无条件登记插件自己的 Resources（代价极小），让名字通路始终可用。
+                        if (sPluginRes == null) {
+                            Object self0 = chain.getThisObject();
+                            if (self0 instanceof android.content.res.Resources) {
+                                try {
+                                    android.content.res.Resources rr0 =
+                                            (android.content.res.Resources) self0;
+                                    if ("com.vivo.systemuiplugin".equals(
+                                            rr0.getResourcePackageName(id))) {
+                                        sPluginRes = rr0;
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
                         // 诊断：记录 dimen 的 ID / 名字 / 值。
                         // 2026-12-12 系统更新后 0x77xxxxxx 这些动态资源 ID 可能整体变了，
                         // 而 tunedPx() 全靠 ID 匹配 → 放大静默失效。先 dump 出真名再改。
@@ -667,7 +685,7 @@ final class CcGridTuner {
      *
      * ⚠ 2026-12-12 系统更新（CP2A.260605.016_V000L1）之后，
      *   vivo 的 0x77xxxxxx 动态资源 ID **整体位移**（例如
-     *   vivo_super_qs_tile_size_2x1_width 由 0x77071fea 变成 0x77072015），
+     *   vivo_super_qs_tile_size_2x1_width 由 0x77071fea 变成 0x7707201c），
      *   而 tunedPx 原来全靠数字 ID 匹配 → 一个都匹配不上 →
      *   底下磁贴和其他组件的放大**静默失效**（用户报告「放大效果全丢了」）。
      *

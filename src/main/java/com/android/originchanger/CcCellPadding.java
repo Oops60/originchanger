@@ -20,9 +20,9 @@ import io.github.libxposed.api.XposedInterface;
  *    wrap_content 结果 = 上下 padding + 子视图实际占用高。
  *
  * 2) padding 只由 VivoQSContainerAdapter.onCreateViewHolder 设定：
- *        v0 = getFixedDimensionPixelOffset(0x77071f4d) / 2
+ *        v0 = getFixedDimensionPixelOffset(0x77071f7e) / 2
  *        container.setPadding(v0, v0, v0, v0)
- *    0x77071f4d = dimen/vivo_super_qs_flow_row_spacing = 20dp → 40px（density 4.0）
+ *    0x77071f7e = dimen/vivo_super_qs_flow_row_spacing = 20dp → 40px（density 4.0）
  *
  * 3) rv_first 没有有效的 ItemDecoration 偏移（VivoQSContainerAdapter$GridSpacingItemDecoration
  *    确实存在，但只在 row>0 加 top、最后一行加 bottom，且 getItemOffsets 的

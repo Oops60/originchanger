@@ -24,7 +24,7 @@ import io.github.libxposed.api.XposedInterface;
  * VivoEffectHelper.getRadius() 的优先级：
  *
  *     isCircle      ? 半宽
- *   : useTileRadius ? tileRadius       ← 读全局资源 0x77071dcf
+ *   : useTileRadius ? tileRadius       ← 读全局资源 0x77071dd2
  *   :                 customRadiusX / customRadiusY   ← 每个 View 独立
  *
  * 那两张卡走的是全局资源（改全局值两张卡会一起变），

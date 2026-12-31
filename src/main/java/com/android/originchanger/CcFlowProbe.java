@@ -16,8 +16,8 @@ import io.github.libxposed.api.XposedInterface;
  *  - FlowLayoutManager.smali L87   iput p1, p0, ->cellHeight:I
  *      即 cellHeight 就是构造器第 1 个 int 参数，columnCount 写死 4。
  *  - VivoSuperQSContainer.smali L2888-2937（位于 onAttachedToWindow 内）
- *      v7 = QsUtils.getFixedDimensionPixelSize(0x77071f4d)  // flow_row_spacing
- *      v8 = QsUtils.getFixedDimensionPixelSize(0x77071fe5)  // tile_1x2_height
+ *      v7 = QsUtils.getFixedDimensionPixelSize(0x77071f7e)  // flow_row_spacing
+ *      v8 = QsUtils.getFixedDimensionPixelSize(0x77072017)  // tile_1x2_height
  *      v8 = v8 + v7                                          // 80 + 224 = 304（原生）
  *      new FlowLayoutManager(v8, Lambda6, true, 0x16)
  *  - 实测格子高 328 = 248 + 80 → 与上式同构，故格子高极可能就是 cellHeight。

@@ -31,7 +31,7 @@ import io.github.libxposed.api.XposedInterface;
  * 为什么改 tileRadius 而不是别的
  * ══════════════════════════════════════════════════════════════
  * 曾经试过、都不行或不够好：
- *   · 改全局资源 0x77071dcf      → 所有磁贴一起变，无法精细控制
+ *   · 改全局资源 0x77071dd2      → 所有磁贴一起变，无法精细控制
  *   · 改 resizePath(FFFFFF)      → 只覆盖"路径已生成"的组件，
  *                                  滑条和路径为空的会绕过 → 改得不统一
  *   · 改 VivoQsMixMusicContainer → 方法体全空，无效

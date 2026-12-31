@@ -14,7 +14,7 @@ import io.github.libxposed.api.XposedInterface;
  * 行间距不是 dimen 直接排版出来的，而是 RecyclerView 的 ItemDecoration 给的：
  *
  *   VivoQSContainerAdapter$GridViewHolder.<init>  L98-103:
- *       const v1, 0x77071f56
+ *       const v1, 0x77071f88
  *       invoke-static {v1}, QsUtils->getFixedDimensionPixelOffset(I)I
  *       -> 作为参数传给 GridSpacingItemDecoration(I)
  *
@@ -24,13 +24,13 @@ import io.github.libxposed.api.XposedInterface;
  *       if (row == lastRow)  outRect.bottom = this.verticalSpacing
  *
  * aapt2 反查（SystemUIPlugin.apk）：
- *   0x77071f55  vivo_super_qs_grid_horizontal_spacing        20dp
- *   0x77071f56  vivo_super_qs_grid_vertical_spacing           6dp  <- 就是它
- *   0x77071f57  vivo_super_qs_grid_wrapper_inset_bottom      11dp
- *   0x77071f58  vivo_super_qs_grid_wrapper_inset_h           -6dp
- *   0x77071f59  vivo_super_qs_grid_wrapper_inset_top         22dp
+ *   0x77071f86  vivo_super_qs_grid_horizontal_spacing        20dp
+ *   0x77071f88  vivo_super_qs_grid_vertical_spacing           6dp  <- 就是它
+ *   0x77071f89  vivo_super_qs_grid_wrapper_inset_bottom      11dp
+ *   0x77071f8a  vivo_super_qs_grid_wrapper_inset_h           -6dp
+ *   0x77071f8b  vivo_super_qs_grid_wrapper_inset_top         22dp
  *
- * 注：CcGridTuner 里 RES_GRID_H_SPACING(0x77071f7f) / RES_GRID_V_SPACING(0x77071f81)
+ * 注：CcGridTuner 里 RES_GRID_H_SPACING(0x77071f86) / RES_GRID_V_SPACING(0x77071f88)
  *     的数字 ID 是错的（实际是 land_center_margin / landscape_data_tile_height_os6），
  *     但 tunedPx 先按**资源名**映射，所以按名字仍然命中，未造成故障。
  *     本类不依赖那张表，直接按装饰器实例下手，不受影响。
@@ -56,7 +56,7 @@ import io.github.libxposed.api.XposedInterface;
  * 归零是安全的：装饰器只往 outRect.top/bottom 加值，0 等于不加。
  *
  * ── 为什么 hook 装饰器而不是改 dimen ────────────────────────────
- * 改 0x77071f56 这个 dimen 会同时影响标准 QS 面板网格（QSItemDecoration）。
+ * 改 0x77071f88 这个 dimen 会同时影响标准 QS 面板网格（QSItemDecoration）。
  * 这里只改控制中心这一个装饰器的构造参数，影响面严格限定在控制中心。
  */
 final class CcGridRowSpacing {

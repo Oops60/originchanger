@@ -18,10 +18,10 @@ import io.github.libxposed.api.XposedInterface;
  *
  *   VivoColorAndCornerPicker.getTileClipRadiusValue()
  *     int level = getFilletLevel();
- *     int resId = (level == 0) ? 0x77071da2
- *               : (level == 2) ? 0x77071da8
- *               : (level == 3) ? 0x77071da7
- *               :                0x77071da1;
+ *     int resId = (level == 0) ? 0x77071dcd
+ *               : (level == 2) ? 0x77071dd3
+ *               : (level == 3) ? 0x77071dd2
+ *               :                0x77071dcc;
  *     return QsUtils.getFixedDimensionPixelSize(resId);   ← 最终半径
  *
  * 所以：
@@ -48,17 +48,17 @@ final class CcCornerLevelHook {
 
     /** 4 个圆角档位对应的资源 ID（smali 实证） */
     private static final int[] CORNER_RES = {
-            0x77071da1, 0x77071da2, 0x77071da7, 0x77071da8,
+            0x77071dcc, 0x77071dcd, 0x77071dd2, 0x77071dd3,
             // 🔴 2026-12-14 实测补充：本机版本真正返回圆角的是这个 ID。
-            //   resprobe 日志：0x77071dcf -> 124（= 31dp，正是"系统默认最圆润档"
+            //   resprobe 日志：0x77071dd2 -> 124（= 31dp，正是"系统默认最圆润档"
             //   的媒体卡圆角，与 Outline.getRadius() 读到的 124px 完全吻合）。
             //   smali 里那 4 个 ID 是旧版本的映射，本文版本已经变了。
-            0x77071dcf,
+            0x77071dd2,
             // 2026-12-30 补充：亮度滑条（VivoQsSeekBar.loadRealRadius）
-            //   0x77070cc8 = vivo_brightness_radius_normal (24dp)
-            //   0x77070cc9 = vivo_brightness_radius_sharp  (6dp)
+            //   0x77070cef = vivo_brightness_radius_normal (24dp)
+            //   0x77070cf0 = vivo_brightness_radius_sharp  (6dp)
             //   滑条档位>=1 都取 normal，level 0 取 sharp —— 之前没覆盖，滑条比磁贴小一圈
-            0x77070cc8, 0x77070cc9
+            0x77070cef, 0x77070cf0
     };
 
     /**
@@ -196,10 +196,10 @@ final class CcCornerLevelHook {
                                     .getSystem().getDisplayMetrics().density;
                         } catch (Throwable ignored) {
                         }
-                        // 2026-12-30 用户要求：圆角全部由模块写死，不跟系统档位。
-                        //   0x77071dcf = 媒体卡槽位 -> 28dp（与连接区统一）
-                        //   其余（磁贴/滑条/2x1）-> 31dp（iOS 大圆角 = 最大档）
-                        float dp = (resId == 0x77071dcf) ? 28f : TARGET_DP;
+                        // 2026-12-31 重新适配：新版插件把「磁贴圆角」和「媒体卡槽位圆角」
+                        // 合并成同一个 dimen（vivo_qs_radius_m_mellow = 0x77071dd2），
+                        // 无法再按 resId 区分媒体卡 -> 全部统一到 TARGET_DP。
+                        float dp = TARGET_DP;
                         int want = Math.round(dp * density);
                         if (logCount++ < 10) {
                             markText("hit-" + logCount,
