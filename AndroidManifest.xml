@@ -62,5 +62,12 @@
                 <action android:name="com.android.originchanger.SELFHEAL_VERIFY" />
             </intent-filter>
         </receiver>
+
+        <!-- 控制中心圆角配置的跨进程实时查询入口（SystemUI 侧 ContentResolver.query） -->
+        <provider
+            android:name=".CornerConfigProvider"
+            android:authorities="com.android.originchanger.corner"
+            android:exported="true"
+            android:grantUriPermissions="false" />
     </application>
 </manifest>

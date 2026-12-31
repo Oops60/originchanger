@@ -138,14 +138,21 @@ final class QsTopBarStyler {
      *   短路会导致第二次展开后又变回原样。这里每次都按当前实际状态判断，
      *   tryApply 本身是幂等的。
      */
+    private static java.lang.ref.WeakReference<View> sPanelRootRef =
+            new java.lang.ref.WeakReference<View>(null);
+
     static void apply(final View anyViewInPanel) {
         if (anyViewInPanel == null) return;
+        // 修复（2026-12-28 晚）：不再在横屏直接 return —— apply 只在 attach 时调一次，
+        // 若 attach 时是横屏，之后切到竖屏将永远不会执行 tryApply（按钮分列/状态栏偏移全丢）。
+        // 改为按当前方向分派 + 主线程低频巡检兜底方向切换。
         try {
             View root = anyViewInPanel;
             while (root.getParent() instanceof View) {
                 root = (View) root.getParent();
             }
             final View rootRef = root;
+            sPanelRootRef = new java.lang.ref.WeakReference<View>(rootRef);
             // ══════════════════════════════════════════════════════════
             // ⚠⚠ 延迟 400ms 再动顶部栏（2026-12-07 alpha-trace 实证）
             // ══════════════════════════════════════════════════════════
@@ -169,16 +176,327 @@ final class QsTopBarStyler {
             // ══════════════════════════════════════════════════════════
             root.postDelayed(new Runnable() {
                 public void run() {
-                    CcGroupExpand.debugMarkStatic("tryapply-fire");
-                    if (!tryApply(rootRef, 0)) {
-                        rootRef.postDelayed(new Runnable() {
-                            public void run() { tryApply(rootRef, 1); }
-                        }, 300L);
-                    }
+                    dispatchForOrientation(rootRef, 0);
                 }
             }, 400L);
+            ensurePeriodicCheck();
         } catch (Throwable t) {
             CcGroupExpand.debugMarkStatic("topbar-apply-fail");
+        }
+    }
+
+    private static final android.os.Handler sMainHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private static boolean sPeriodicStarted = false;
+
+    /** 按当前方向执行：竖屏跑完整 tryApply；横屏只确保按钮被隐藏（不碰横屏按钮排版与状态栏）。 */
+    private static void dispatchForOrientation(View root, int attempt) {
+        try {
+            if (root == null) return;
+            if (isPortrait(root)) {
+                CcGroupExpand.debugMarkStatic("tryapply-fire");
+                if (!tryApply(root, 0)) {
+                    root.postDelayed(new Runnable() {
+                        public void run() { tryApply(root, 1); }
+                    }, 300L);
+                }
+            } else {
+                ensureLandscapeButtonHidden(root);
+            }
+        } catch (Throwable t) {
+            CcGroupExpand.debugMarkStatic("dispatch-fail");
+        }
+    }
+
+    private static View sLandPrivRoot, sLandTipRoot;
+    private static long sLastPrivLogMs = 0L, sLastTipLogMs = 0L;
+
+    private static android.util.DisplayMetrics landDm(View v) {
+        // 用系统级 DisplayMetrics：逻辑方向随旋转更新，且不依赖 View 是否 attach（privacy_chip 未显示时 0x0/未 attach）。
+        return android.content.res.Resources.getSystem().getDisplayMetrics();
+    }
+
+    /** 横屏判断统一用 panel root 的 Display（逻辑方向），避免子 View resources 返回物理竖屏尺寸。 */
+    private static boolean isLandScreen(View v) {
+        android.util.DisplayMetrics dm = landDm(v);
+        return dm.widthPixels > dm.heightPixels;
+    }
+
+    private static View sLandPrivacyVisible = null;
+    /** 找屏幕上可见的 privacy_chip（存在多个同名实例，第一个常是隐藏 0x0 的；必须取 isShown 且尺寸>0 的）。 */
+    private static View findVisiblePrivacyChip(View root) {
+        if (root == null) return null;
+        if (sLandPrivacyVisible != null && sLandPrivacyVisible.getWidth() > 0 && sLandPrivacyVisible.getHeight() > 0 && sLandPrivacyVisible.isShown()) {
+            return sLandPrivacyVisible;
+        }
+        View first = null;
+        try {
+            java.util.ArrayDeque<View> stack = new java.util.ArrayDeque<>();
+            stack.push(root);
+            while (!stack.isEmpty()) {
+                View v = stack.pop();
+                if (v == null) continue;
+                try {
+                    if (v.getId() != View.NO_ID) {
+                        String nm = v.getResources().getResourceEntryName(v.getId());
+                        if ("privacy_chip".equals(nm)) {
+                            if (first == null) first = v;
+                            if (v.getWidth() > 0 && v.getHeight() > 0 && v.isShown()) {
+                                sLandPrivacyVisible = v;
+                                return v;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                if (v instanceof ViewGroup) {
+                    ViewGroup g = (ViewGroup) v;
+                    for (int i = g.getChildCount() - 1; i >= 0; i--) stack.push(g.getChildAt(i));
+                }
+            }
+        } catch (Throwable ignored) {}
+        return first != null ? first : sLandPrivacyVisible;
+    }
+
+    /** 沿父链关闭裁剪（直到 root 或到顶），保证移出原容器/被压扁容器里的提示能画出来。 */
+    private static final java.util.Set<String> sOutlineMarked = new java.util.HashSet<>();
+    private static void unclipUp(View child, View stopRoot) {
+        try {
+            if (child != null) {
+                if (child.getClipBounds() != null) child.setClipBounds(null);
+                if (child.getClipToOutline()) child.setClipToOutline(false);
+                if (child instanceof ViewGroup) {
+                    ViewGroup cg = (ViewGroup) child;
+                    if (cg.getClipChildren()) cg.setClipChildren(false);
+                    if (cg.getClipToPadding()) cg.setClipToPadding(false);
+                }
+            }
+            android.view.ViewParent p = child != null ? child.getParent() : null;
+            int guard = 0;
+            while (p instanceof ViewGroup && guard++ < 30) {
+                ViewGroup g = (ViewGroup) p;
+                if (g.getClipChildren()) g.setClipChildren(false);
+                if (g.getClipToPadding()) g.setClipToPadding(false);
+                if (g.getClipToOutline()) {
+                    g.setClipToOutline(false);
+                    try {
+                        String kk = "outline-" + g.getClass().getSimpleName();
+                        if (!sOutlineMarked.contains(kk)) { sOutlineMarked.add(kk); CcGroupExpand.debugMarkStatic(kk); }
+                    } catch (Throwable ignored) {}
+                }
+                if (g.getClipBounds() != null) g.setClipBounds(null);
+                p = g.getParent();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** 横屏隐私条闭环定位：直接按屏幕坐标把 privacy_chip 中心放在 (1560,56)（iOS 隐私提示实测中心）。 */
+    private static boolean sPrivTxResetOnce = false;
+    private static View sPrivWatchChip = null;
+    private static boolean sPrivTouched = false;
+    private static final android.view.View.OnLayoutChangeListener sPrivLayoutListener = new android.view.View.OnLayoutChangeListener() {
+        @Override
+        public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                   int oldLeft, int oldTop, int oldRight, int oldBottom) {
+            alignPrivacyInParent(v);
+        }
+    };
+
+    private static void alignPrivacyInParent(View c) {
+        try {
+            if (c == null) return;
+            if (!isLandScreen(c)) {
+                // 离开横屏：不手动挪动位置，仅触发一次原生布局归位，保证竖屏完全原生
+                if (sPrivTouched) {
+                    sPrivTouched = false;
+                    c.requestLayout();
+                }
+                return;
+            }
+            android.view.ViewParent pvp = c.getParent();
+            if (!(pvp instanceof ViewGroup)) return;
+            int w = c.getWidth(), h = c.getHeight();
+            int pw = ((ViewGroup) pvp).getWidth();
+            if (w <= 0 || h <= 0 || pw <= 0) return;
+            int targetLeft = (pw - w) / 2;
+            int delta = targetLeft - c.getLeft();
+            if (delta != 0) {
+                sPrivTouched = true;
+                c.offsetLeftAndRight(delta);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void ensureLandscapePrivacy(final View root) { 
+        try {
+            if (sLandPrivRoot == root) return;
+            sLandPrivRoot = root;
+            root.getViewTreeObserver().addOnPreDrawListener(
+                    new android.view.ViewTreeObserver.OnPreDrawListener() {
+                        public boolean onPreDraw() {
+                            try {
+                                View c = findVisiblePrivacyChip(root);
+                                if (c != null && !c.isAttachedToWindow()) c = null;
+                                if (c == null) return true;
+                                if (sPrivWatchChip != c) {
+                                    if (sPrivWatchChip != null) {
+                                        try { sPrivWatchChip.removeOnLayoutChangeListener(sPrivLayoutListener); } catch (Throwable ignored) {}
+                                    }
+                                    sPrivWatchChip = c;
+                                    c.addOnLayoutChangeListener(sPrivLayoutListener);
+                                }
+                                // 节流：每帧只做绝对位置幂等对齐（内部无对象分配、不写文件、不读屏幕位置）
+                                alignPrivacyInParent(c);
+                            } catch (Throwable ignored) {}
+                            return true;
+                        }
+                    });
+            CcGroupExpand.debugMarkStatic("privacy-offset-guard-v2");
+        } catch (Throwable ignored) {}
+    }
+
+    private static void ensureLandscapeTileTip(final View root) {
+        try {
+            if (sLandTipRoot == root) return;
+            sLandTipRoot = root;
+            root.getViewTreeObserver().addOnPreDrawListener(
+                    new android.view.ViewTreeObserver.OnPreDrawListener() {
+                        public boolean onPreDraw() {
+                            try {
+                                View t = findByIdName(root, "qs_tile_tip", 0);
+                                if (!(t instanceof android.widget.TextView)) return true;
+                                android.widget.TextView tip = (android.widget.TextView) t;
+                                if (!isLandScreen(tip)) return true;
+                                unclipUp(tip, root);
+                                // 顶栏被压成 1px 高，会把 qs_tile_tip 测成 1px 高导致文字画不出；固定高度并居中
+                                ViewGroup.LayoutParams tlp = tip.getLayoutParams();
+                                if (tlp != null && tlp.height != 80) {
+                                    tlp.height = 80;
+                                    tip.setLayoutParams(tlp);
+                                }
+                                if (tip.getGravity() != android.view.Gravity.CENTER) {
+                                    tip.setGravity(android.view.Gravity.CENTER);
+                                }
+                                int w = tip.getWidth(), h = tip.getHeight();
+                                int[] loc = new int[2];
+                                tip.getLocationOnScreen(loc);
+                                if (w > 0 && h > 0) {
+                                    float curCx = loc[0] + w / 2f;
+                                    float curCy = loc[1] + h / 2f;
+                                    float dx = (float) (landDm(tip).widthPixels / 2) - curCx;
+                                    float dy = 56f - curCy;
+                                    if (Math.abs(dx) > 1f) tip.setTranslationX(tip.getTranslationX() + dx);
+                                    if (Math.abs(dy) > 1f) tip.setTranslationY(tip.getTranslationY() + dy);
+                                    loc = new int[2];
+                                    tip.getLocationOnScreen(loc);
+                                }
+                                long now = System.currentTimeMillis();
+                                if (now - sLastTipLogMs > 800L) {
+                                    sLastTipLogMs = now;
+                                    java.io.FileWriter fw = new java.io.FileWriter(
+                                        "/data/user_de/0/com.android.systemui/originchanger/land_tile_tip_pos.txt", false);
+                                    fw.write("vis=" + tip.getVisibility() + " alpha=" + tip.getAlpha()
+                                        + " text='" + tip.getText() + "' wh=" + w + "x" + h
+                                        + " center=" + (int) (loc[0] + w / 2f) + "," + (int) (loc[1] + h / 2f)
+                                        + " topLeft=" + loc[0] + "," + loc[1]
+                                        + " tx=" + tip.getTranslationX() + " ty=" + tip.getTranslationY());
+                                    fw.close();
+                                }
+                            } catch (Throwable ignored) {}
+                            return true;
+                        }
+                    });
+            CcGroupExpand.debugMarkStatic("tiletip-land-hooked");
+        } catch (Throwable ignored) {}
+    }
+
+    private static void ensureLandscapeButtonHidden(View root) {
+        ensureLandscapePrivacy(root);
+        ensureLandscapeTileTip(root);
+        try {
+            View header = findByIdName(root, "super_qs_header", 0);
+            if (header == null) return;
+            View actions = findByIdName(header, "qs_footer_actions_container", 0);
+            if (actions == null) return;
+            View setting = findByIdName(actions, "vivo_icon_setting", 0);
+            View edit = findByIdName(actions, "vivo_icon_edit", 0);
+            if (setting == null || edit == null) return;
+            if (setting.getParent() != actions || edit.getParent() != actions) return;
+            ensureButtonGuard(root, setting, edit);
+            // guardButtons 内部横屏已强制 GONE；这里同步立即设一次，不等下一帧
+            if (setting.getVisibility() != View.GONE) setting.setVisibility(View.GONE);
+            if (edit.getVisibility() != View.GONE) edit.setVisibility(View.GONE);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void ensurePeriodicCheck() {
+        if (sPeriodicStarted) return;
+        sPeriodicStarted = true;
+        sMainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    periodicCheckOnce();
+                } catch (Throwable ignored) {}
+                sMainHandler.postDelayed(this, 2500L);
+            }
+        }, 1500L);
+    }
+
+    private static void periodicCheckOnce() {
+        View root = sPanelRootRef.get();
+        if (root == null || root.getWindowToken() == null) return;
+        View header = findByIdName(root, "super_qs_header", 0);
+        if (header == null) return;
+        if (isPortrait(root)) {
+            // 判据：qs_header_inner 已贴顶且 topMargin = BUTTON_TOP_DP
+            View inner = findByIdName(header, "qs_header_inner", 0);
+            if (inner == null) return;
+            ViewGroup.LayoutParams lp = inner.getLayoutParams();
+            int wantTop = Math.round(BUTTON_TOP_DP
+                    * inner.getResources().getDisplayMetrics().density);
+            boolean ok = false;
+            if (lp instanceof RelativeLayout.LayoutParams) {
+                RelativeLayout.LayoutParams rlp = (RelativeLayout.LayoutParams) lp;
+                ok = (rlp.getRules()[RelativeLayout.ALIGN_PARENT_TOP] != 0)
+                        && rlp.getRules()[RelativeLayout.ALIGN_PARENT_BOTTOM] == 0
+                        && rlp.topMargin == wantTop;
+            }
+            if (!ok) {
+                CcGroupExpand.debugMarkStatic("periodic-portrait-fix");
+                tryApply(root, 0);
+            }
+        } else {
+            View actions = findByIdName(header, "qs_footer_actions_container", 0);
+            if (actions == null) return;
+            View setting = findByIdName(actions, "vivo_icon_setting", 0);
+            if (setting == null) return;
+            if (setting.getVisibility() != View.GONE || sBtnGuardRoot != root) {
+                CcGroupExpand.debugMarkStatic("periodic-landscape-gone-fix");
+                ensureLandscapeButtonHidden(root);
+            } else {
+                ensureLandscapePrivacy(root);
+                ensureLandscapeTileTip(root);
+            }
+        }
+    }
+
+    private static void ensureButtonGuard(View root, View setting, View edit) {
+        if (sBtnGuardRoot != root) {
+            sBtnGuardRoot = root;
+            final java.lang.ref.WeakReference<View> ws = new java.lang.ref.WeakReference<>(setting);
+            final java.lang.ref.WeakReference<View> we = new java.lang.ref.WeakReference<>(edit);
+            final java.lang.ref.WeakReference<View> wr = new java.lang.ref.WeakReference<>(root);
+            root.getViewTreeObserver().addOnPreDrawListener(
+                    new android.view.ViewTreeObserver.OnPreDrawListener() {
+                        public boolean onPreDraw() {
+                            View s = ws.get(), e = we.get(), r = wr.get();
+                            if (s != null && e != null && r != null) {
+                                guardButtons(s, e);
+                            }
+                            return true;
+                        }
+                    });
+            CcGroupExpand.debugMarkStatic("btn-guard-hooked");
         }
     }
 
@@ -309,7 +627,7 @@ final class QsTopBarStyler {
             // ── 3.2) 强制恢复按钮不透明度/可见性
             //   ⚠ 实测（/sdcard/btn_state.txt）：vivo 会把 setting 的 alpha 设成 0，
             //     导致「设置图标不见了」。这不是位移问题，是透明度问题。
-            //   ⚠ 补充（2026-12-07 用户反馈「编辑直接不见了」）：
+            // ⚠ 补充（2026-12-07 用户反馈「编辑直接不见了」）：
             //     vivo 在部分布局下还会把 edit 置 GONE 或 alpha=0。
             //     我们不碰它的业务逻辑，只保证这两个按钮在 QS 展开时可见。
             //     注意 GONE 的 View 不参与布局，getWidth()==0，
@@ -319,31 +637,7 @@ final class QsTopBarStyler {
             // ⚠ 不再无条件 alpha=1（那会让按钮一上来就全亮，很突兀）。
             //   改为跟随面板展开进度渐显，见 guardButtons 里的 applyButtonReveal。
             applyButtonReveal(setting, edit, root);
-
-            // ══════════════════════════════════════════════════════
-            // 加固：常驻维护按钮的对齐与可见性
-            // ══════════════════════════════════════════════════════
-            //  vivo 会在每次重布局后重置 translationX / alpha
-            //  （实测：按钮消失过两次）。用 preDraw 每帧核对，
-            //  但只做**常量比较**（不做全树搜索），开销可忽略。
-            // ══════════════════════════════════════════════════════
-            if (sBtnGuardRoot != root) {
-                sBtnGuardRoot = root;
-                final java.lang.ref.WeakReference<View> ws = new java.lang.ref.WeakReference<>(setting);
-                final java.lang.ref.WeakReference<View> we = new java.lang.ref.WeakReference<>(edit);
-                final java.lang.ref.WeakReference<View> wr = new java.lang.ref.WeakReference<>(root);
-                root.getViewTreeObserver().addOnPreDrawListener(
-                        new android.view.ViewTreeObserver.OnPreDrawListener() {
-                            public boolean onPreDraw() {
-                                View s = ws.get(), e = we.get(), r = wr.get();
-                                if (s != null && e != null && r != null) {
-                                    guardButtons(s, e);
-                                }
-                                return true;
-                            }
-                        });
-                CcGroupExpand.debugMarkStatic("btn-guard-hooked");
-            }
+            ensureButtonGuard(root, setting, edit);
 
             // ── 3.3) 左右分列（用布局参数，不用 translation）
             //
@@ -904,6 +1198,7 @@ final class QsTopBarStyler {
                             View r = sPrivacyRoot;
                             if (c == null || r == null) return true;
                             if (!c.isAttachedToWindow()) return true;
+                            if (!isPortrait(c)) return true; // 横屏由 ensureLandscapePrivacy 负责，避免互抢
                             int top = c.getTop();
                             if (top <= 0) {
                                 // ⚠ 布局未完成时 getTop()=0，不能直接 return，
@@ -1057,6 +1352,7 @@ final class QsTopBarStyler {
         try {
             View chip = svc;
             if (chip == null || !"privacy_chip".equals(idShort(chip))) return;
+            if (!isPortrait(svc)) return; // 横屏由 ensureLandscapePrivacy 负责
 
             // ⚠⚠ 2026-12-07 改：用**布局参数**居中，不再用 translation。
             //
@@ -1218,6 +1514,7 @@ final class QsTopBarStyler {
         try {
             View chip = svc;
             if (chip == null || !"privacy_chip".equals(idShort(chip))) return;
+            if (!isPortrait(svc)) return; // 横屏由 ensureLandscapePrivacy 负责
 
             // ⚠⚠ 2026-12-07 用户：「隐私和顶部的设置和编辑键，这两个是你手动
             //   固定的，不是跟随控制中心布局，会出现这种问题，我从通知中心
@@ -2655,10 +2952,24 @@ final class QsTopBarStyler {
         try {
             View m = findByIdName(root, "qs_brightness_mirror", 0);
             if (m == null) return;
-            float want = -12.5f;
-            if (Math.abs(m.getTranslationX() - want) > 1f) {
+            // 2026-12-27 修正：旧值硬编码 -12.5 导致镜像中心左移 12.5px。
+            // 实测主面板亮度条 x=748..994（中心 871），镜像不加偏移时中心也是 871，
+            // 是 -12.5 把它推到了 727..990（中心 858.5）。
+            // 改为按主面板亮度条的实际屏幕中心动态对齐：幂等（基于当前屏幕坐标反推），
+            // 不干扰纵向拖动/缩放动画，宽度或间距调整时也自动跟随。
+            float want = 0f;
+            View main = findByIdName(root, "vivo_brightness_slider_summary", 0);
+            if (main != null && main.getWidth() > 0) {
+                int[] ml = new int[2], mm = new int[2];
+                main.getLocationOnScreen(ml);
+                m.getLocationOnScreen(mm);
+                float mainCenter = ml[0] + main.getWidth() / 2f;
+                float mirrorCenter = mm[0] + m.getWidth() / 2f;
+                want = m.getTranslationX() + (mainCenter - mirrorCenter);
+            }
+            if (Math.abs(m.getTranslationX() - want) > 0.5f) {
                 m.setTranslationX(want);
-                CcGroupExpand.debugMarkStatic("mirror-shift-" + (int) want);
+                
             }
         } catch (Throwable ignored) {
         }
@@ -2833,7 +3144,7 @@ final class QsTopBarStyler {
             // 诊断：记录进度变化轨迹（只在变化明显时写，避免刷盘）
             if (Math.abs(p - sBtnLastP) > 0.15f) {
                 sBtnLastP = p;
-                CcGroupExpand.debugMarkStatic("btn-progress-" + (int)(p * 100));
+                
             }
 
             // 只有偏差超过 0.02 才写，避免每帧反复 setAlpha 触发重绘
@@ -2863,6 +3174,14 @@ final class QsTopBarStyler {
             // ① 渐显（跟随面板展开进度，和其他组件一致）
             if (sBtnGuardRoot != null) {
                 applyButtonReveal(setting, edit, sBtnGuardRoot);
+            }
+            // ═══ 需求③（2026-12-28）：横屏隐藏设置/编辑，让 vivo 原生 GONE 生效 ═══
+            // vivo 原生 VivoSuperQSHeader.updateHeaderResources(false) 横屏已把两个按钮 GONE，
+            // 但模块此前每帧强制 VISIBLE 覆盖了它。横屏时改为强制 GONE，竖屏保持原有逻辑。
+            if (!isPortrait(setting)) {
+                if (setting.getVisibility() != View.GONE) setting.setVisibility(View.GONE);
+                if (edit.getVisibility() != View.GONE) edit.setVisibility(View.GONE);
+                return;
             }
             if (setting.getVisibility() != View.VISIBLE) setting.setVisibility(View.VISIBLE);
             if (edit.getVisibility() != View.VISIBLE) edit.setVisibility(View.VISIBLE);
@@ -3063,9 +3382,3 @@ final class QsTopBarStyler {
         return null;
     }
 }
-
-
-
-
-
-

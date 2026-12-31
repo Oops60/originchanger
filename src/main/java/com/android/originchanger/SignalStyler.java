@@ -35,7 +35,7 @@ import io.github.libxposed.api.XposedInterface;
  */
 final class SignalStyler {
 
-    private static final String TAG = "BatteryHollow";
+    private static final String TAG = "OriginChanger";
 
     private static final String CLS_SIGNAL = "com.vivo.systemui.statusbar.network.VivoMobileSignal";
     private static final String CLS_ANIM_IV = "com.android.systemui.statusbar.AnimatedImageView";

@@ -60,7 +60,7 @@ import java.util.regex.Pattern;
  */
 final class StatusBarColor {
 
-    private static final String TAG = "BatteryHollow";
+    private static final String TAG = "OriginChanger";
 
     /** 23:27 / 9:05 / 23:27:10 这类时间文本 */
     private static final Pattern TIME = Pattern.compile("^\\s*\\d{1,2}[:：]\\d{2}.*$");

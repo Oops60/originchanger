@@ -16,9 +16,9 @@
 
 | 允许安装 | 禁止安装 |
 |---|---|
-| `out/OriginChanger.apk`（~6 MB，含 `SettingsActivity`） | `out/BatteryHollow.apk`（~0.2 MB，**只有模块代码，没有界面**） |
+| `out/OriginChanger.apk`（~6 MB，含 `SettingsActivity`） | `out/OriginChanger-module.apk`（~0.2 MB，**只有模块代码，没有界面**） |
 
-> `build.ps1` 的产物 `BatteryHollow.apk` **只能用来给 LSPosed 加载模块逻辑，
+> `build.ps1` 的产物 `OriginChanger-module.apk` **只能用来给 LSPosed 加载模块逻辑，
 > 绝不能 `pm install` 到设备上**。装上去之后桌面图标一点就
 > `ClassNotFoundException: com.android.originchanger.SettingsActivity` 闪退。
 >
@@ -70,7 +70,7 @@ adb shell "dumpsys activity activities | grep topResumedActivity"
 
 | 构建 | 产物 | 用途 |
 |---|---|---|
-| `build.ps1` | `out/BatteryHollow.apk`（~0.2 MB） | 只含 Xposed 模块代码，日常调试快速 |
+| `build.ps1` | `out/OriginChanger-module.apk`（~0.2 MB） | 只含 Xposed 模块代码，日常调试快速 |
 | `tools/build-and-install.ps1` | `out/OriginChanger.apk`（~6.3 MB） | **含设置页的完整 APK**，用这个才有 UI |
 
 `app/build.gradle.kts` 指向 `../src/main/java`、`../src/main/kotlin`、`../res`、
@@ -173,22 +173,22 @@ logcat 里没有任何 su 相关的 `avc: denied`。
 
 ### logcat 抓不到本模块的日志
 
-`logcat -d | grep BatteryHollow` **恒为空**，**不要据此判断模块没加载**。
+`logcat -d | grep OriginChanger` **恒为空**，**不要据此判断模块没加载**。
 （`log()` 被重定向或 TAG 被过滤。）
 
 ### 可靠证据是落盘文件
 
 ```
-/data/user_de/0/com.android.systemui/batteryhollow/
-  batteryhollow.loaded          onModuleLoaded 执行过（内容 "PID uptime 进程名"）
-  batteryhollow.guard-tripped   Guard 判定崩溃循环（存在则本次不装 hook）
-  batteryhollow.debug           调试旁路（存在则 Guard 完全失效）
+/data/user_de/0/com.android.systemui/originchanger/
+  originchanger.loaded          onModuleLoaded 执行过（内容 "PID uptime 进程名"）
+  originchanger.guard-tripped   Guard 判定崩溃循环（存在则本次不装 hook）
+  originchanger.debug           调试旁路（存在则 Guard 完全失效）
   bigcorner.installed-3.mark    CcBigCardCorner.install() 成功
   groupexpand.*.mark            CcGroupExpand 各阶段标记
 ```
 
-路径在 `/data/user_de/0/com.android.systemui/batteryhollow/`，
-`batteryhollow.loaded` 等直接在 `/data/user_de/0/com.android.systemui/` 下。
+路径在 `/data/user_de/0/com.android.systemui/originchanger/`，
+`originchanger.loaded` 等直接在 `/data/user_de/0/com.android.systemui/` 下。
 
 ### 判断设备上跑的是哪个版本
 

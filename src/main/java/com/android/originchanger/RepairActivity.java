@@ -12,7 +12,7 @@ import android.widget.TextView;
 /**
  * 手机端「自愈」入口：打开 App 即自动执行，不需要点任何按钮、不需要 USB / 电脑。
  *
- * 注意：模块没被框架注入时 BatteryHollowModule 根本不会运行，所以自愈逻辑放在
+ * 注意：模块没被框架注入时 OriginChangerModule 根本不会运行，所以自愈逻辑放在
  * 这个普通 Activity 里（它是独立 app 进程，只要有 root 就能修框架）。
  * 核心流程见 {@link SelfHeal}；开机 / 覆盖安装 / 定时触发见 {@link BootReceiver}。
  */

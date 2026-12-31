@@ -71,7 +71,7 @@ final class CcTileRoundness {
     private static void mark(String suffix) {
         try {
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             java.io.File f = new java.io.File(dir, "ccround." + suffix + ".mark");
             if (!f.exists()) {

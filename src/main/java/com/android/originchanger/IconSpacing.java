@@ -41,7 +41,7 @@ import io.github.libxposed.api.XposedModule;
  */
 final class IconSpacing {
 
-    private static final String TAG = "BH-Gap";
+    private static final String TAG = "OC-Gap";
     private static final String CLS_CONTAINER =
             "com.android.systemui.statusbar.phone.StatusIconContainer";
 

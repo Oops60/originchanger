@@ -26,7 +26,7 @@ import android.widget.TextView;
  * 数据
  * ══════════════════════════════════════════════════════════════
  *   直接读写 MiniHub 的 sOrder / sEnabled（同一份持久化文件）：
- *   /data/user_de/0/com.android.systemui/batteryhollow/minihub.txt
+ *   /data/user_de/0/com.android.systemui/originchanger/minihub.txt
  *
  *   ⚠ 这个路径属于 SystemUI 的 user_de 目录，
  *     普通 app 没权限写 —— 所以这里只做「查看 + 本地编辑」，

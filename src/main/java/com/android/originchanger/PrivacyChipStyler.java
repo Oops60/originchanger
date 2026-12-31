@@ -221,8 +221,18 @@ final class PrivacyChipStyler {
                 visH = content.getHeight();
             }
 
-            float wantX = (screenW - visW) / 2f;
-            float wantY = rowLoc[1] - visH - GAP_DP * density;
+            float wantX, wantY;
+            boolean land = chip.getResources().getConfiguration().orientation
+                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+            if (land) {
+                // 横屏参考 iOS 隐私提示：顶部水平居中，iOS 实测文字中心=(1560,56)。
+                // （原逻辑放在状态栏正上方，横屏状态栏顶 y≈49，会把隐私条推到屏幕上方之外 y<0）
+                wantX = 1560f - visW / 2f;
+                wantY = 56f - visH / 2f;
+            } else {
+                wantX = (screenW - visW) / 2f;
+                wantY = rowLoc[1] - visH - GAP_DP * density;
+            }
 
             float dx = wantX - chipLoc[0];
             float dy = wantY - chipLoc[1];

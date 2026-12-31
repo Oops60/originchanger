@@ -8,7 +8,7 @@ import java.io.FileOutputStream;
 /**
  * 模块侧「注入成功」标记 + 自愈侧共用的路径常量。
  *
- * 为什么需要它：模块没被框架注入时 BatteryHollowModule 根本不会运行，
+ * 为什么需要它：模块没被框架注入时 OriginChangerModule 根本不会运行，
  * 所以自愈只能由 APK 里的普通 Activity/Receiver 完成；而它们要判断
  * 「这次修复到底有没有把模块注进去」，就需要一个模块侧留下的证据。
  *
@@ -21,21 +21,21 @@ import java.io.FileOutputStream;
  */
 final class Health {
 
-    static final String MARK = "batteryhollow.loaded";
+    static final String MARK = "originchanger.loaded";
     static final String[] MARK_PATHS = {
             "/data/user_de/0/com.android.systemui/" + MARK,
             "/data/data/com.android.systemui/" + MARK,
             "/data/user/0/com.android.systemui/" + MARK,
     };
     static final String[] GUARD_PATHS = {
-            "/data/user_de/0/com.android.systemui/batteryhollow.guard",
-            "/data/data/com.android.systemui/batteryhollow.guard",
-            "/data/user/0/com.android.systemui/batteryhollow.guard",
+            "/data/user_de/0/com.android.systemui/originchanger.guard",
+            "/data/data/com.android.systemui/originchanger.guard",
+            "/data/user/0/com.android.systemui/originchanger.guard",
     };
 
     private Health() {}
 
-    /** 由 BatteryHollowModule.onModuleLoaded 调用 */
+    /** 由 OriginChangerModule.onModuleLoaded 调用 */
     static void markLoaded(String processName) {
         String body = android.os.Process.myPid() + " "
                 + SystemClock.uptimeMillis() + " "

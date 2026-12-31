@@ -48,7 +48,7 @@ final class CcMediaFilletValue {
 
     private static final String TAG = "CcMediaFilletValue";
 
-    /** 媒体卡目标圆角（dp）。 */
+    /** 媒体卡目标圆角（dp）：保持原值，不改变视觉效果。 */
     private static final float MEDIA_DP = 28f;
 
     /** 连接区目标圆角（dp）。先给 1dp 验证这条杠杆是否真的作用到连接区。 */
@@ -222,7 +222,7 @@ final class CcMediaFilletValue {
     private static void markText(String name, String text) {
         try {
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             java.io.FileWriter w = new java.io.FileWriter(
                     new java.io.File(dir, "bigcorner.mediafilletvalue-" + name + ".mark"));

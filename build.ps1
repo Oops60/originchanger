@@ -15,7 +15,7 @@ $out   = "$ROOT\out"
 #   同名产物用 .NET File.Delete 逐个清（pwsh 内直调 NTFS，不经过删除钩子）。
 New-Item -ItemType Directory -Force -Path "$build\classes", "$build\dex", $out | Out-Null
 foreach ($f in @("$build\base.apk", "$build\unsigned.apk", "$build\res.zip",
-                 "$out\BatteryHollow.apk", "$out\BatteryHollow.apk.idsig")) {
+                 "$out\OriginChanger-module.apk", "$out\OriginChanger-module.apk.idsig")) {
     if (Test-Path $f) { [System.IO.File]::Delete($f) }
 }
 
@@ -99,7 +99,7 @@ $py | & "C:\Users\Oops\AppData\Local\Programs\Python\Python311\python.exe" - 2>&
 
 Write-Host "=== 6) 签名 ==="
 & "$JDK\java.exe" -jar "$BT\lib\apksigner.jar" sign --ks $KS --ks-pass pass:android --key-pass pass:android `
-    --ks-key-alias powerbtn --out "$out\BatteryHollow.apk" "$build\unsigned.apk" 2>&1 | ForEach-Object { $_ }
+    --ks-key-alias powerbtn --out "$out\OriginChanger-module.apk" "$build\unsigned.apk" 2>&1 | ForEach-Object { $_ }
 if ($LASTEXITCODE -ne 0) { throw "签名失败" }
 
 Write-Host "=== 完成 ==="
@@ -108,7 +108,7 @@ Get-ChildItem $out | ForEach-Object { Write-Host "  $($_.Name)  $([math]::Round(
 # ============================================================
 #  ⚠⚠⚠  这个包【绝对不能】pm install 到设备上  ⚠⚠⚠
 # ============================================================
-#  BatteryHollow.apk 只有 Xposed 模块代码，**没有 SettingsActivity**。
+#  OriginChanger-module.apk 只有 Xposed 模块代码，**没有 SettingsActivity**。
 #  一旦装上去，桌面图标点了会闪退（ClassNotFoundException），
 #  用户看到的现象是「App 打不开，只剩 hook 功能」。
 #  这个事故已经发生过 3 次。
@@ -121,7 +121,7 @@ Get-ChildItem $out | ForEach-Object { Write-Host "  $($_.Name)  $([math]::Round(
 Write-Host ""
 Write-Host "================================================================" -ForegroundColor Yellow
 Write-Host "  !!! 禁止安装到设备 !!!" -ForegroundColor Yellow
-Write-Host "  out\BatteryHollow.apk 只有模块代码，没有设置页。" -ForegroundColor Yellow
+Write-Host "  out\OriginChanger-module.apk 只有模块代码，没有设置页。" -ForegroundColor Yellow
 Write-Host "  装上去 = 桌面图标闪退 = App 打不开。" -ForegroundColor Yellow
 Write-Host "" -ForegroundColor Yellow
 Write-Host "  要装到设备请改用:" -ForegroundColor Yellow

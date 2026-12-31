@@ -22,7 +22,7 @@ import android.view.View;
  */
 final class BatteryRenderer {
 
-    private static final String TAG = "BatteryHollow";
+    private static final String TAG = "OriginChanger";
 
     /**
      * 缩放系数。**只允许 1.0**（或整数倍）。

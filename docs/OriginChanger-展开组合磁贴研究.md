@@ -577,7 +577,7 @@ static boolean collapse(LogSink sink, List<String> childSpecs) {
 
 ### 上机验证顺序（用户醒来后）
 
-1. `adb install -r out\BatteryHollow.apk`（不需要 root）
+1. `adb install -r out\OriginChanger-module.apk`（不需要 root）
 2. 重启一次手机 → LSPosed 自动加载
 3. 展开控制中心 → `adb shell cat /sdcard/originchanger_layout.json`
 4. 看 logcat `CcGroupExpand` 打印的 items 与 connect_group 子项
@@ -691,7 +691,7 @@ onClick:
 
 ### 当前编译产物
 
-`out\BatteryHollow.apk` = 184944 字节，构建通过。
+`out\OriginChanger-module.apk` = 184944 字节，构建通过。
 所有变更开关默认关闭 —— 装上去也不会改动用户的磁贴布局。
 
 
@@ -936,7 +936,7 @@ adb devices          # 需要 10AFA72R0F0039J 或 192.168.5.23:5555
 ### 第 1 步：安装（不需要 root）
 
 ```powershell
-adb -s 10AFA72R0F0039J install -r out\BatteryHollow.apk
+adb -s 10AFA72R0F0039J install -r out\OriginChanger-module.apk
 ```
 
 ### 第 2 步：重启一次，让 LSPosed 加载新 dex
@@ -1345,7 +1345,7 @@ pillHeight = dp(72)
 
 | 项目 | 结果 |
 |---|---|
-| `META-INF/xposed/java_init.list` | ✅ 存在，指向 `com.vivo.batteryhollow.BatteryHollowModule` |
+| `META-INF/xposed/java_init.list` | ✅ 存在，指向 `com.vivo.batteryhollow.OriginChangerModule` |
 | `META-INF/xposed/module.prop` | ✅ 存在 |
 | `META-INF/xposed/scope.list` | ✅ 存在，内容 `com.android.systemui` |
 | `classes.dex` | ✅ 存在 |
@@ -1376,7 +1376,7 @@ com.android.systemui
 ### 部署步骤（不需要 root）
 
 ```powershell
-adb -s 10AFA72R0F0039J install -r out\BatteryHollow.apk
+adb -s 10AFA72R0F0039J install -r out\OriginChanger-module.apk
 # 重启一次让 LSPosed 加载新 dex
 # 然后在 LSPosed 里确认 OriginChanger 已启用且作用域勾选了系统界面
 ```

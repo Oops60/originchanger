@@ -85,8 +85,9 @@ final class CcCellHeight {
     private static void apply(Class<?> ctn, Object self) {
         float density = android.content.res.Resources.getSystem()
                 .getDisplayMetrics().density;
-        int drop = Math.round((NATIVE_GAP_DP - TARGET_GAP_DP) * density);
-        if (drop <= 0) drop = 24;
+        // 单行格子目标 = 部件高(62dp) + 参考图间距(14dp) = 248 + 56 = 304
+        int target = Math.round(62f * density) + Math.round(TARGET_GAP_DP * density);
+        if (target <= 0) target = 304;
 
         for (String rvName : new String[]{"rvFirst", "rvSecond"}) {
             Object rv = getField(ctn, self, rvName);
@@ -105,13 +106,22 @@ final class CcCellHeight {
                         + lm.getClass().getName() + ")\n");
                 continue;
             }
-            if (!setIntField(lm, "cellHeight", ch - drop)) {
+            // 幂等：dimen 通路（flow_row_spacing=14dp）已经给到 304 时这里不动，
+            // 只有 dimen 通路没生效（仍是 328/656）才兜底扣到目标值，
+            // 避免「dimen 一次 + 这里一次」被扣成 280。
+            if (ch == target || ch == target * 2) {
+                CcFlowProbe.append(MARK, rvName + " cellHeight=" + ch
+                        + " 已是目标，跳过\n");
+                continue;
+            }
+            int want = (ch > target * 2) ? target * 2 : target;
+            if (!setIntField(lm, "cellHeight", want)) {
                 CcFlowProbe.append(MARK, rvName + " set cellHeight failed\n");
                 continue;
             }
             invoke(rv, "requestLayout");
-            CcFlowProbe.append(MARK, rvName + " cellHeight " + ch + " -> " + (ch - drop)
-                    + "  drop=" + drop + " density=" + density + "\n");
+            CcFlowProbe.append(MARK, rvName + " cellHeight " + ch + " -> " + want
+                    + "  (target=" + target + " density=" + density + ")\n");
         }
     }
 

@@ -17,7 +17,7 @@ import android.content.SharedPreferences;
 public final class BootReceiver extends BroadcastReceiver {
 
     private static final long MIN_GAP_MS = 30_000L;
-    private static final String PREF = "bh_selfheal";
+    private static final String PREF = "originchanger_selfheal";
     private static final String K_LAST_AUTO = "last_auto_trigger";
 
     @Override

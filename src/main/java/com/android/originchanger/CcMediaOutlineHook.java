@@ -240,7 +240,7 @@ final class CcMediaOutlineHook {
     private static void markText(String name, String text) {
         try {
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             java.io.FileWriter w = new java.io.FileWriter(
                     new java.io.File(dir, "bigcorner.mediaoutline-" + name + ".mark"));

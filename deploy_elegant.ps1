@@ -27,11 +27,11 @@ param(
     [switch]$NoDebug
 )
 $ErrorActionPreference = 'Stop'
-$apk = "D:\rom\lspbuild2\out\BatteryHollow.apk"
+$apk = "D:\rom\lspbuild2\out\OriginChanger-module.apk"
 $DB  = "/data/adb/lspd/config/modules_config.db"
 
 # ── 预检：拒绝用「不含 UI」的 APK 覆盖已装版本 ─────────────────
-# build.ps1 产物 out\BatteryHollow.apk（~0.2 MB）**只有 Xposed 模块代码**，
+# build.ps1 产物 out\OriginChanger-module.apk（~0.2 MB）**只有 Xposed 模块代码**，
 # 没有 SettingsActivity / Glasmio / Compose 界面。
 # 一旦用它 pm install -r，桌面图标就会「点了闪退/没反应」（ClassNotFoundException）。
 # 2026-12-07 已经因为这个坑把 iQOO 上的设置页搞没了。
@@ -101,10 +101,10 @@ Write-Host "root 正常: $uid"
 
 # ---- Guard 调试旁路 ----
 if (-not $NoDebug) {
-    Invoke-Root "touch /data/user_de/0/com.android.systemui/batteryhollow.debug" | Out-Null
+    Invoke-Root "touch /data/user_de/0/com.android.systemui/originchanger.debug" | Out-Null
     Write-Host "调试旁路：开启（Guard 不生效）"
 } else {
-    Invoke-Root "rm -f /data/user_de/0/com.android.systemui/batteryhollow.debug" | Out-Null
+    Invoke-Root "rm -f /data/user_de/0/com.android.systemui/originchanger.debug" | Out-Null
     Write-Host "调试旁路：关闭（Guard 生效）"
 }
 
@@ -188,10 +188,10 @@ if ($Restart) {
 
 Write-Host "=== 5) 状态 ==="
     (Invoke-Root "/data/adb/modules/zygisk_lsposed/lspctl status") | Select-String "Safe mode|System server|Modules:"
-    $trip = (Invoke-Root "cat /data/user_de/0/com.android.systemui/batteryhollow.guard-tripped 2>/dev/null").Trim()
+    $trip = (Invoke-Root "cat /data/user_de/0/com.android.systemui/originchanger.guard-tripped 2>/dev/null").Trim()
 if ($trip) {
     Write-Host "  ⚠ Guard 已触发（本次未接管）：$trip"
 } else {
     Write-Host "  Guard 未触发"
 }
-    Invoke-Root "cat /data/user_de/0/com.android.systemui/batteryhollow.loaded 2>/dev/null"
+    Invoke-Root "cat /data/user_de/0/com.android.systemui/originchanger.loaded 2>/dev/null"

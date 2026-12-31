@@ -2,13 +2,13 @@
 #
 # 为什么要清 Guard：Guard 在 180s 窗口内累计到 4 次装载就跳过 hook（防崩溃循环）。
 #   反复调试时会一直被判定为异常重启，表现为「模块像没生效」。
-#   ⚠ 落盘路径是 /data/user_de/0/com.android.systemui/batteryhollow.guard，
+#   ⚠ 落盘路径是 /data/user_de/0/com.android.systemui/originchanger.guard，
 #      不是 /data/system/ —— 删错路径会白忙一轮。
 $ErrorActionPreference = 'Stop'
 
 $ROOT = "D:\rom\lspbuild2"
 $ADB  = "D:\Android_SDK\platform-tools\adb.exe"
-$APK  = "$ROOT\out\BatteryHollow.apk"
+$APK  = "$ROOT\out\OriginChanger-module.apk"
 $PKG  = "com.android.originchanger"
 
 function Invoke-Adb {
@@ -40,7 +40,7 @@ if ($dev -match '([0-9a-f]{32})') {
 }
 
 Write-Host "=== 4) 清 Guard ==="
-$g = Invoke-Adb shell "su -c 'rm -f /data/user_de/0/com.android.systemui/batteryhollow.guard /data/data/com.android.systemui/batteryhollow.guard /data/user/0/com.android.systemui/batteryhollow.guard; ls /data/user_de/0/com.android.systemui/ | grep -i hollow || echo CLEARED'"
+$g = Invoke-Adb shell "su -c 'rm -f /data/user_de/0/com.android.systemui/originchanger.guard /data/data/com.android.systemui/originchanger.guard /data/user/0/com.android.systemui/originchanger.guard; ls /data/user_de/0/com.android.systemui/ | grep -i hollow || echo CLEARED'"
 Write-Host "  $g"
 
 Write-Host "=== 5) 重启 SystemUI ==="

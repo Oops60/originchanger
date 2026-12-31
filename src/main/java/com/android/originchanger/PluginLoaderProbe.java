@@ -31,7 +31,7 @@ import io.github.libxposed.api.XposedInterface;
  */
 final class PluginLoaderProbe {
 
-    private static final String TAG = "BatteryHollow";
+    private static final String TAG = "OriginChanger";
 
     private static final String CLS_PLUGIN_INSTANCE =
             "com.android.systemui.shared.plugins.PluginInstance";
@@ -56,6 +56,18 @@ final class PluginLoaderProbe {
             hookClassLoadProbe(xposed, sink);
             hookPluginInstanceCtor(xposed, sysuiCl, sink);
             hookLoadPlugin(xposed, sysuiCl, sink);
+            // 状态栏：仅横屏上移（topMargin 方式，不碰动画属性）；单行/reparent 方案仍不启用。
+            try {
+                CcStatusBarDownShift.install(xposed, sysuiCl,
+                        new CcBigCardCorner.LogSink() {
+                            @Override
+                            public void log(int priority, String tag, String msg) {
+                                sink.log(priority, tag, msg);
+                            }
+                        });
+            } catch (Throwable t) {
+                sink.log(Log.WARN, TAG, "status-bar up shift install failed: " + t);
+            }
             // 兜底：如果插件此时已完全加载（类在缓存里），
             // 直接尝试用现有候选 loader 探测一次，避免干等。
             tryProbeExisting(sysuiCl, sink);
@@ -103,7 +115,7 @@ final class PluginLoaderProbe {
                 }
                 use.log(Log.WARN, TAG, "plugin loader not found after 90s polling");
             }
-        }, "BatteryHollow-plugin-probe");
+        }, "OriginChanger-plugin-probe");
         t.setDaemon(true);
         t.start();
     }
@@ -504,6 +516,17 @@ final class PluginLoaderProbe {
         } catch (Throwable t) {
             use.log(Log.WARN, TAG, "CcLiquidSpringStrengthen install failed: " + t);
         }
+        try { CcAppearScaleRelief.install(sXposed, cl); } catch (Throwable t) { use.log(Log.WARN, TAG, "CcAppearScaleRelief failed: " + t); }
+            try { CcFocusReturnFix.install(sXposed, cl); } catch (Throwable t) { use.log(Log.WARN, TAG, "CcFocusReturnFix failed: " + t); }
+        try { CcSecondPageRadiusFix.install(sXposed, cl); } catch (Throwable t) { use.log(Log.WARN, TAG, "CcSecondPageRadiusFix failed: " + t); }
+        try { CcMediaRadiusFix.install(sXposed, cl); } catch (Throwable t) { use.log(Log.WARN, TAG, "CcMediaRadiusFix failed: " + t); }
+        // ⏸ 2026-12-30 停用：纯诊断探针，钩 getRadius/resizePath/setMaterialCornerRadius 三个热方法，
+        //    每次调用做反射读字段并写 /data/user_de/0/com.android.systemui/originchanger/detail_radius_probe.txt
+        //    （已 187KB 且跨进程重启累积）。排查半径问题时再临时打开。
+        if (false) {
+            try { CcDetailRadiusProbe.install(sXposed, cl); } catch (Throwable t) { use.log(Log.WARN, TAG, "CcDetailRadiusProbe failed: " + t); }
+        }
+        try { CcDetailRadiusApply.install(sXposed, cl); } catch (Throwable t) { use.log(Log.WARN, TAG, "CcDetailRadiusApply failed: " + t); }
         // ⏸ CcMediaOutlineHook 停用（事后改 outline 一律无效，已实测多次）
         if (false) {
             try {
@@ -893,6 +916,77 @@ final class PluginLoaderProbe {
                 //   在 VivoSuperQSContainer.onAttachedToWindow 之后直接把 cellHeight
                 //   减掉 24px（20dp->14dp）-> 304 / 2 行卡 608，间距变 56px（参考图）。
                 CcCellHeight.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+                // ★ 2026-12-27：连接中心（4×1 胶囊）图标+文字整体垂直居中
+                CcConnectCenterLabel.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+                // ★ 2026-12-27：顶行两个 2×2 以下的所有组件整体下移 10dp
+                CcBelowTopShift.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+                // ★ 2026-12-28：横屏右列（连接中心及以下）整体上移，间距同 iOS（需求②）
+                CcRightColumnShift.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+                // ★ 2026-12-27：修复 Wi-Fi/蓝牙/方向锁定等开关状态文字提醒（qs_tile_tip）
+                //   宽度被挤成 0 的问题，摆到隐私条当前位置，保留原生挤掉隐私条逻辑。
+                CcTileTipFix.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+                // ★ 2026-12-27：二级滑条比例+圆角与一级一致，消除呼出转场圆角跳变
+                CcDetailBarMatch.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+                // 2026-12-30：滑条胶囊圆角（含拖动/展开态）
+                CcSeekBarCapsule.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+                // ★ 2026-12-27：G3 连续曲率圆角（只换曲线，不改半径/档位/视觉效果）
+                CcG3Corner.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+                // Wi-Fi / 蓝牙子格详情页圆角精确调小到 32dp（不影响连接组编辑页/组件库/蜂窝）
+                CcConnectDetailRadius.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+                // 只读探针：记录一二级过渡 2 秒窗口内官方材质接口调用，定位折射跳变点
+                CcGlassTransitionProbe.install(api, cl, new CcBigCardCorner.LogSink() {
+                    @Override
+                    public void log(int priority, String tag, String msg) {
+                        use.log(priority, tag, msg);
+                    }
+                });
+                // 已停用：改半径会把 1×1 圆格变成圆角方形，保留占位备查
+                CcFilletSmooth.install(api, cl, new CcBigCardCorner.LogSink() {
                     @Override
                     public void log(int priority, String tag, String msg) {
                         use.log(priority, tag, msg);

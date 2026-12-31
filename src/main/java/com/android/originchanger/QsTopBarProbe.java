@@ -28,7 +28,7 @@ import java.util.List;
  * 输出
  * ══════════════════════════════════════════════════════════════
  *   /sdcard/qs_topbar_probe.txt
- *   /data/user_de/0/com.android.systemui/batteryhollow/groupexpand.topbar-probed.mark
+ *   /data/user_de/0/com.android.systemui/originchanger/groupexpand.topbar-probed.mark
  */
 final class QsTopBarProbe {
 

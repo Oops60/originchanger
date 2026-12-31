@@ -2,7 +2,7 @@
 #  check-apk.ps1 — 装 APK 之前先跑这个
 #
 #  作用：检查设备上当前装的包到底有没有界面。
-#  背景：build.ps1 产出的 BatteryHollow.apk 只有 Xposed 模块代码、没有
+#  背景：build.ps1 产出的 OriginChanger-module.apk 只有 Xposed 模块代码、没有
 #        SettingsActivity。不小心 pm install 上去，桌面图标就会闪退，
 #        用户看到的现象是「App 打不开，只有 hook 功能」。
 #        这个事故已经发生过 3 次，所以有了这个脚本。

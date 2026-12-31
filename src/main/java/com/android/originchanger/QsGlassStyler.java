@@ -146,7 +146,7 @@ final class QsGlassStyler {
         try {
             String body = "ok:" + what + ":" + android.os.Process.myPid()
                     + ":" + java.lang.System.currentTimeMillis();
-            String name = "batteryhollow.qsglass." + safe(what);
+            String name = "originchanger.qsglass." + safe(what);
             for (String dir : MARK_DIRS) {
                 java.io.File d = new java.io.File(dir);
                 if (!d.exists()) continue;
@@ -194,7 +194,7 @@ final class QsGlassStyler {
                 } catch (Throwable ignored) {
                 }
             }
-            String name = "batteryhollow.qsglass.tile-dump";
+            String name = "originchanger.qsglass.tile-dump";
             for (String dir : MARK_DIRS) {
                 java.io.File d = new java.io.File(dir);
                 if (!d.exists()) continue;
@@ -221,7 +221,7 @@ final class QsGlassStyler {
                 firedTile++;
                 body = "fired:tile:" + firedTile + ":" + android.os.Process.myPid();
             }
-            String name = "batteryhollow.qsglass." + safe(what) + ".fired";
+            String name = "originchanger.qsglass." + safe(what) + ".fired";
             for (String dir : MARK_DIRS) {
                 java.io.File d = new java.io.File(dir);
                 if (!d.exists()) continue;
@@ -278,7 +278,7 @@ final class QsGlassStyler {
                     retryTileGlass(xposed, cl, sink, attempt + 1);
                 }
             }
-        }, "BatteryHollow-tile-glass-retry");
+        }, "OriginChanger-tile-glass-retry");
         t.setDaemon(true);
         t.start();
     }

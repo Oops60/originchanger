@@ -36,7 +36,7 @@ import io.github.libxposed.api.XposedInterface;
  */
 final class QsNetworkCardStyler {
 
-    private static final String TAG = "BatteryHollow";
+    private static final String TAG = "OriginChanger";
 
     private static final String CLS_CONNECT_GROUP =
             "com.vivo.systemuiplugin.systemui.qs.tileimpl.os7.VivoSuperQSConnectGroupTileViewImpl";

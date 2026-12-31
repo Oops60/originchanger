@@ -129,7 +129,11 @@ final class CcGroupExpand {
      * 用户说的「长按可以展开二级菜单」到底是 vivo 原生的长按弹窗、还是
      * HC 那种 4 磁贴浮层，必须先看清楚；看清楚了再决定要不要自己画。
      */
-    private static final boolean IDENTIFY_LONGPRESS = true;
+    // 2026-12-30 关掉：alpha-trace（钩全局 View.setAlpha）和 longpress 探针（钩全局
+    // View.setOnLongClickListener）都是诊断用，证据已收齐，留着只会在动画期做无谓的资源名解析、
+    // 抓调用栈和写盘（/sdcard/alpha_trace.txt 已累积到 44MB）。注意下面的 installBackInterceptor
+    // 是功能性代码（MiniHub 打开时拦返回键），已移出本开关块。
+    private static final boolean IDENTIFY_LONGPRESS = false;
 
     /** 在 br_container 上加展开热区 */
     private static final boolean ENABLE_HOTZONE = false;
@@ -365,7 +369,7 @@ final class CcGroupExpand {
 
     private static void debugMark(String step) {
         try {
-            String dir = "/data/user_de/0/com.android.systemui/batteryhollow";
+            String dir = "/data/user_de/0/com.android.systemui/originchanger";
             new java.io.File(dir).mkdirs();
             java.io.FileWriter fw = new java.io.FileWriter(
                     dir + "/groupexpand." + step + ".mark", false);
@@ -834,12 +838,13 @@ final class CcGroupExpand {
             debugMark("hotzone-hook-installed");
             if (IDENTIFY_LONGPRESS) {
                 installLongPressProbe(xposed, sink);
-        installAlphaTrace(xposed, sink);
-        // ⚠ 2026-12-07 回退：installHeaderAlphaControl 拦截 instantCollapsed
-        //   后 vivo 状态机卡住、控制中心打不开、界面全黑。已停用。
-        // installHeaderAlphaControl(xposed, pluginCl, sink);
-        installBackInterceptor(xposed, pluginCl, sink);
+                installAlphaTrace(xposed, sink);
+                // ⚠ 2026-12-07 回退：installHeaderAlphaControl 拦截 instantCollapsed
+                //   后 vivo 状态机卡住、控制中心打不开、界面全黑。已停用。
+                // installHeaderAlphaControl(xposed, pluginCl, sink);
             }
+            // 功能性：MiniHub 打开时消费返回键（不依赖诊断开关）
+            installBackInterceptor(xposed, pluginCl, sink);
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "hotzone skip: " + t);
         }
@@ -857,7 +862,7 @@ final class CcGroupExpand {
      * 之前必须先分清是哪一个，否则又会照上次一样理解错需求。
      *
      * 落盘（每次进程只记第一条长按，避免刷屏）：
-     *   /data/user_de/0/com.android.systemui/batteryhollow/longpress.probe.txt
+     *   /data/user_de/0/com.android.systemui/originchanger/longpress.probe.txt
      */
     /**
      * 拦截返回（含手势返回），二级页打开时先关它，不要让 QS 整体退出。
@@ -1046,17 +1051,9 @@ final class CcGroupExpand {
                         Object self = chain.getThisObject();
                         if (self instanceof android.view.View) {
                             android.view.View v = (android.view.View) self;
-                            String n = "";
-                            try {
-                                int id = v.getId();
-                                if (id != android.view.View.NO_ID) {
-                                    String r = v.getResources().getResourceName(id);
-                                    int s = r != null ? r.indexOf('/') : -1;
-                                    n = s >= 0 ? r.substring(s + 1) : "";
-                                }
-                            } catch (Throwable ignored) {
-                            }
-                            if ("vivo_icon_setting".equals(n) || "vivo_icon_edit".equals(n)) {
+                            int vid = v.getId();
+                            String n = (vid != android.view.View.NO_ID) ? alphaTraceName(v, vid) : null;
+                            if (n != null) {
                                 float a = (Float) chain.getArg(0);
                                 StringBuilder sb = new StringBuilder();
                                 sb.append(n).append(" alpha=").append(a)
@@ -1086,6 +1083,30 @@ final class CcGroupExpand {
             debugMark("alpha-trace-fail");
             sink.log(Log.WARN, TAG, "alpha trace skip: " + t);
         }
+    }
+
+    /** 资源 id → 名字的缓存：View.setAlpha 是全局热路径，不能每次调用都 getResourceName。 */
+    private static final java.util.HashMap<Integer, String> sAlphaIdNames = new java.util.HashMap<>();
+
+    /** 返回命中 id 的名字（vivo_icon_setting / vivo_icon_edit），否则 null。 */
+    private static String alphaTraceName(android.view.View v, int id) {
+        String n;
+        synchronized (sAlphaIdNames) {
+            n = sAlphaIdNames.get(id);
+        }
+        if (n == null) {
+            try {
+                String r = v.getResources().getResourceName(id);
+                int s = r != null ? r.indexOf('/') : -1;
+                n = s >= 0 ? r.substring(s + 1) : "";
+            } catch (Throwable ignored) {
+                n = "";
+            }
+            synchronized (sAlphaIdNames) {
+                if (sAlphaIdNames.size() < 256) sAlphaIdNames.put(id, n);
+            }
+        }
+        return ("vivo_icon_setting".equals(n) || "vivo_icon_edit".equals(n)) ? n : null;
     }
 
     private static int sAlphaTraceCount;
@@ -1323,7 +1344,7 @@ final class CcGroupExpand {
     private static void writeProbe(String content, CcBigCardCorner.LogSink sink) {
         writeFile("/sdcard/longpress.probe.txt", content);   // sdcard 更好拉取
         try {
-            String dir = "/data/user_de/0/com.android.systemui/batteryhollow";
+            String dir = "/data/user_de/0/com.android.systemui/originchanger";
             new java.io.File(dir).mkdirs();
             java.io.FileWriter fw2 = new java.io.FileWriter(dir + "/longpress.probe.txt", false);
             fw2.write(content);

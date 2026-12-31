@@ -53,7 +53,12 @@ final class CcCornerLevelHook {
             //   resprobe 日志：0x77071dcf -> 124（= 31dp，正是"系统默认最圆润档"
             //   的媒体卡圆角，与 Outline.getRadius() 读到的 124px 完全吻合）。
             //   smali 里那 4 个 ID 是旧版本的映射，本文版本已经变了。
-            0x77071dcf
+            0x77071dcf,
+            // 2026-12-30 补充：亮度滑条（VivoQsSeekBar.loadRealRadius）
+            //   0x77070cc8 = vivo_brightness_radius_normal (24dp)
+            //   0x77070cc9 = vivo_brightness_radius_sharp  (6dp)
+            //   滑条档位>=1 都取 normal，level 0 取 sharp —— 之前没覆盖，滑条比磁贴小一圈
+            0x77070cc8, 0x77070cc9
     };
 
     /**
@@ -82,10 +87,10 @@ final class CcCornerLevelHook {
      * 系统允许任意数值（已实测 4 / 10 / 28 / 40dp 均生效），
      * 不是只能取 4 个固定档位。
      */
-    private static final float TARGET_DP = 28f;
+    private static final float TARGET_DP = 31f;
 
     /** 是否启用全局圆角 hook。 */
-    private static final boolean ENABLED = false;   // 探针期间关闭，避免干扰
+    private static final boolean ENABLED = true;    // 2026-12-30 用户要求全局最大圆角(31dp)重新启用
 
     /**
      * 调用栈探针：只观察不改值，记录谁在请求圆角资源。
@@ -103,7 +108,7 @@ final class CcCornerLevelHook {
     private static void probeLog(String line) {
         try {
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             java.io.FileWriter w = new java.io.FileWriter(
                     new java.io.File(dir, "bigcorner.resprobe.log"), true);
@@ -137,7 +142,7 @@ final class CcCornerLevelHook {
                 if (++shown >= 12) break;
             }
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             java.io.FileWriter w = new java.io.FileWriter(
                     new java.io.File(dir, "bigcorner.cornerstack.log"), true);
@@ -171,7 +176,7 @@ final class CcCornerLevelHook {
                         // 🔍 探针：把每一次调用的 resId / 返回值都记下来，
                         //   用来确认真实圆角资源 ID（可能和 smali 里那 4 个不同，
                         //   因为插件资源 ID 在不同系统版本会变）。
-                        if (probeCount++ < 400) {
+                        if (probeCount++ < 150) {
                             probeLog("0x" + Integer.toHexString(resId) + " -> " + r);
                         }
 
@@ -191,12 +196,16 @@ final class CcCornerLevelHook {
                                     .getSystem().getDisplayMetrics().density;
                         } catch (Throwable ignored) {
                         }
-                        int want = Math.round(TARGET_DP * density);
+                        // 2026-12-30 用户要求：圆角全部由模块写死，不跟系统档位。
+                        //   0x77071dcf = 媒体卡槽位 -> 28dp（与连接区统一）
+                        //   其余（磁贴/滑条/2x1）-> 31dp（iOS 大圆角 = 最大档）
+                        float dp = (resId == 0x77071dcf) ? 28f : TARGET_DP;
+                        int want = Math.round(dp * density);
                         if (logCount++ < 10) {
                             markText("hit-" + logCount,
                                     "res=0x" + Integer.toHexString(resId)
                                             + " orig=" + r + " -> " + want
-                                            + " (" + TARGET_DP + "dp, density=" + density + ")");
+                                            + " (" + dp + "dp, density=" + density + ")");
                         }
                         return want;
                     } catch (Throwable t) {
@@ -224,7 +233,7 @@ final class CcCornerLevelHook {
     private static void markText(String name, String text) {
         try {
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             java.io.File f = new java.io.File(dir, "bigcorner.cornerlevel-" + name + ".mark");
             java.io.FileWriter w = new java.io.FileWriter(f);

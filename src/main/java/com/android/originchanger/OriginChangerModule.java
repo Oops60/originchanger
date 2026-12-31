@@ -20,9 +20,9 @@ import io.github.libxposed.api.XposedModuleInterface;
  *   拦截 vivo 电池视图的 onDraw，接管绘制，直接画自定义 101 帧素材
  *   （数字已镂空在素材里，按 1% 精确取帧，不会与系统数字重叠）。
  */
-public class BatteryHollowModule extends XposedModule {
+public class OriginChangerModule extends XposedModule {
 
-    private static final String TAG = "BatteryHollow";
+    private static final String TAG = "OriginChanger";
     private static final String PKG_SYSUI = "com.android.systemui";
 
     private static final String CLS_HOR = "com.vivo.systemui.battery.VivoHorBatteryIconView";
@@ -48,6 +48,9 @@ public class BatteryHollowModule extends XposedModule {
     /** 桌面（常驻栏圆角）。 */
     private static final String PKG_LAUNCHER = "com.bbk.launcher2";
 
+    /** 媒体区二级页面（MusicCard 大卡片）。 */
+    private static final String PKG_MUSIC = "com.vivo.musicwidgetmix";
+
     @Override
     public void onPackageReady(PackageReadyParam param) {
         String pkg = param.getPackageName();
@@ -68,7 +71,22 @@ public class BatteryHollowModule extends XposedModule {
             }
             return;
         }
-        if (!PKG_SYSUI.equals(pkg)) return;
+        if (!PKG_SYSUI.equals(pkg)) {
+            // 媒体区二级页面：独立进程，只装 CcMusicPanelHook
+            if (PKG_MUSIC.equals(pkg)) {
+                String mkey = "music:" + android.os.Process.myPid();
+                synchronized (INSTALLED) {
+                    if (INSTALLED.contains(mkey)) return;
+                    INSTALLED.add(mkey);
+                }
+                try {
+                    CcMusicPanelHook.install(this, param.getClassLoader());
+                } catch (Throwable t) {
+                    Safety.fail("music-ready", t);
+                }
+            }
+            return;
+        }
 
         // 整个安装过程都包在 try 里：任何一步异常都不能外泄到框架，
         // 否则框架可能判定模块加载失败，或者让 SystemUI 在启动阶段反复崩溃。
@@ -83,11 +101,11 @@ public class BatteryHollowModule extends XposedModule {
         // 装载守卫：检测「连续快速重启」（SystemUI 起来几秒就死、再起再死）。
         // 判定崩溃循环时本次不接管，只画系统原图标——宁可「暂时不好看」，
         // 也不能让手机陷在崩溃循环里（用户表现为黑屏 + 长按电源键没反应）。
-        // 正常部署/重启间隔是分钟级，不会触发；调试可用 batteryhollow.debug 旁路。
+        // 正常部署/重启间隔是分钟级，不会触发；调试可用 originchanger.debug 旁路。
         if (!Guard.allow()) {
             log(Log.ERROR, TAG, "guard disarmed this load: SystemUI crash loop suspected,"
-                    + " using system default rendering. 删除 batteryhollow.guard-tripped"
-                    + " 并确认稳定后会自动恢复；调试可 touch batteryhollow.debug 旁路。");
+                    + " using system default rendering. 删除 originchanger.guard-tripped"
+                    + " 并确认稳定后会自动恢复；调试可 touch originchanger.debug 旁路。");
             return;
         }
 
@@ -166,6 +184,13 @@ public class BatteryHollowModule extends XposedModule {
                     + t.getClass().getSimpleName());
         }
 
+        try {
+            // PrivacyClipFix disabled: hooking Canvas.clipRect / View.draw froze SystemUI
+            
+        } catch (Throwable t) {
+            Safety.fail("privacy-clipfix", t);
+        }
+
         // 0) 媒体卡片控制按钮图标（集成自 qscard）
         //    目标 ImageButton 属于 com.vivo.musicmixcard 插件，hook 框架类
         //    ImageView 即可，不依赖插件 ClassLoader，直接装。
@@ -173,7 +198,7 @@ public class BatteryHollowModule extends XposedModule {
             MediaCardStyler.install(this, new MediaCardStyler.LogSink() {
                 @Override
                 public void log(int priority, String tag, String msg) {
-                    BatteryHollowModule.this.log(priority, tag, msg);
+                    OriginChangerModule.this.log(priority, tag, msg);
                 }
             });
         } catch (Throwable t) {
@@ -206,7 +231,7 @@ public class BatteryHollowModule extends XposedModule {
             QsGlassStyler.installPanelGlass(this, cl, new QsGlassStyler.LogSink() {
                 @Override
                 public void log(int priority, String tag, String msg) {
-                    BatteryHollowModule.this.log(priority, tag, msg);
+                    OriginChangerModule.this.log(priority, tag, msg);
                 }
             });
         } catch (Throwable t) {
@@ -227,7 +252,7 @@ public class BatteryHollowModule extends XposedModule {
             SignalStyler.install(this, cl, new SignalStyler.LogSink() {
                 @Override
                 public void log(int priority, String tag, String msg) {
-                    BatteryHollowModule.this.log(priority, tag, msg);
+                    OriginChangerModule.this.log(priority, tag, msg);
                 }
             });
         } catch (Throwable t) {
@@ -239,7 +264,7 @@ public class BatteryHollowModule extends XposedModule {
             StatusBarInsets.install(this, cl, new SignalStyler.LogSink() {
                 @Override
                 public void log(int priority, String tag, String msg) {
-                    BatteryHollowModule.this.log(priority, tag, msg);
+                    OriginChangerModule.this.log(priority, tag, msg);
                 }
             });
         } catch (Throwable t) {
@@ -251,7 +276,7 @@ public class BatteryHollowModule extends XposedModule {
             SpeedHider.install(this, cl, new SignalStyler.LogSink() {
                 @Override
                 public void log(int priority, String tag, String msg) {
-                    BatteryHollowModule.this.log(priority, tag, msg);
+                    OriginChangerModule.this.log(priority, tag, msg);
                 }
             });
         } catch (Throwable t) {
@@ -276,7 +301,7 @@ public class BatteryHollowModule extends XposedModule {
             IconSpacing.install(this, cl, new SignalStyler.LogSink() {
                 @Override
                 public void log(int priority, String tag, String msg) {
-                    BatteryHollowModule.this.log(priority, tag, msg);
+                    OriginChangerModule.this.log(priority, tag, msg);
                 }
             });
         } catch (Throwable t) {
@@ -305,7 +330,7 @@ public class BatteryHollowModule extends XposedModule {
         QsNetworkCardStyler.LogSink sink = new QsNetworkCardStyler.LogSink() {
             @Override
             public void log(int priority, String tag, String msg) {
-                BatteryHollowModule.this.log(priority, tag, msg);
+                OriginChangerModule.this.log(priority, tag, msg);
             }
         };
 
@@ -326,7 +351,7 @@ public class BatteryHollowModule extends XposedModule {
             // 只读探测：插件类继承方案的可行性（写 /sdcard/plugin_extend.txt）
             try {
                 PluginExtendProbe.probe(pluginCl,
-                        BatteryHollowModule.class.getClassLoader());
+                        OriginChangerModule.class.getClassLoader());
             } catch (Throwable ignored) {
             }
             QsNetworkCardStyler.install(this, pluginCl, sink);
@@ -340,7 +365,7 @@ public class BatteryHollowModule extends XposedModule {
                 TileModelProbe.install(this, pluginCl, new TileModelProbe.LogSink() {
                     @Override
                     public void log(int priority, String tag, String msg) {
-                        BatteryHollowModule.this.log(priority, tag, msg);
+                        OriginChangerModule.this.log(priority, tag, msg);
                     }
                 });
             } catch (Throwable t) {
@@ -361,7 +386,7 @@ public class BatteryHollowModule extends XposedModule {
                     new QsGlassStyler.LogSink() {
                         @Override
                         public void log(int priority, String tag, String msg) {
-                            BatteryHollowModule.this.log(priority, tag, msg);
+                            OriginChangerModule.this.log(priority, tag, msg);
                         }
                     });
         } catch (Throwable t) {

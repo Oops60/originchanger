@@ -65,7 +65,7 @@ vivo 自己的材质体系**（`com.spacesystem.materialsdk.Material`、
 # 依赖：JDK 17+、Android SDK build-tools 37、platforms/android-37、
 #       libxposed-classes.jar（API 102，compileOnly）
 .\build.ps1
-# 产物：out/BatteryHollow.apk
+# 产物：out/OriginChanger-module.apk
 ```
 
 关键环境变量在 `build.ps1` 顶部：`$JDK` `$BT` `$PLAT` `$API` `$KS`。
@@ -73,7 +73,7 @@ vivo 自己的材质体系**（`com.spacesystem.materialsdk.Material`、
 模块元数据：
 
 - `META-INF/xposed/module.prop`：`minApiVersion=101` `targetApiVersion=102` `staticScope=false`
-- `META-INF/xposed/java_init.list`：入口 `com.vivo.batteryhollow.BatteryHollowModule`
+- `META-INF/xposed/java_init.list`：入口 `com.vivo.batteryhollow.OriginChangerModule`
 - 作用域（推荐在 LSPosed 管理器中勾选）：`com.android.systemui`、`com.vivo.systemuiplugin`
 
 ## 部署（iQOO 15, USB serial 10AFA72R0F0039J）
@@ -87,8 +87,8 @@ vivo 自己的材质体系**（`com.spacesystem.materialsdk.Material`、
 - 安装后到 **LSPosed 管理器**里确认模块显示 **OriginChanger**、已启用、作用域含
   `com.android.systemui` 与 `com.vivo.systemuiplugin`；
 - 装完跑一次软重启：`su -c 'setprop ctl.restart zygote'`（框架级变更必须，USB 稳定）；
-- 注入自检：`/data/user_de/0/com.android.systemui/batteryhollow.loaded`、
-  `batteryhollow.qsglass.*.fired` 等标记文件。
+- 注入自检：`/data/user_de/0/com.android.systemui/originchanger.loaded`、
+  `originchanger.qsglass.*.fired` 等标记文件。
 
 ## 设计文档
 

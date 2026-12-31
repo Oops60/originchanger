@@ -462,7 +462,7 @@ final class CcMediaLayout {
         if (!DIAG_LOG) return;
         try {
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             java.io.FileWriter w = new java.io.FileWriter(
                     new java.io.File(dir, name), true);
@@ -566,8 +566,11 @@ final class CcMediaLayout {
         }
     }
 
+    private static volatile XposedInterface sXp;
+
     static void install(final XposedInterface xposed, final ClassLoader pluginCl,
                         final CcBigCardCorner.LogSink sink) {
+        sXp = xposed;
         if (xposed == null || pluginCl == null) return;
 
         // ── 触发点①：VivoQsMixMusicContainer.onAttachedToWindow（主触发）
@@ -1234,6 +1237,15 @@ final class CcMediaLayout {
                 }
                 if (ch) cover.setLayoutParams(vp);
             }
+            // 封面铺满 1:1：原生 XML 是 fitCenter，非正方形专辑图会留黑边
+            if (cover instanceof android.widget.ImageView) {
+                android.widget.ImageView civ = (android.widget.ImageView) cover;
+                if (civ.getScaleType() != android.widget.ImageView.ScaleType.CENTER_CROP) {
+                    civ.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                    changed = true;
+                }
+                ensureCoverScaleHook(civ);
+            }
 
             // ④ 投屏按钮：自绘矢量 + 按参考图校正尺寸/位置
             //
@@ -1579,7 +1591,7 @@ final class CcMediaLayout {
     private static void markText(String suffix, String text) {
         try {
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             java.io.File f = new java.io.File(dir, "medialayout." + suffix + ".mark");
             if (!f.exists()) {
@@ -1803,6 +1815,37 @@ final class CcMediaLayout {
      *
      * 只在声明类是 vivo 自己的类时才调用（外面已经判过）。
      */
+    private static volatile View sCoverIv;
+    private static volatile boolean sCoverScaleHooked;
+
+    /** 插件每次换图会调用 setScaleType(FIT_CENTER) 把铺满改回留边，这里拦成 CENTER_CROP */
+    private static void ensureCoverScaleHook(android.widget.ImageView iv) {
+        sCoverIv = iv;
+        if (sCoverScaleHooked || sXp == null) return;
+        sCoverScaleHooked = true;
+        try {
+            java.lang.reflect.Method m = android.widget.ImageView.class
+                    .getDeclaredMethod("setScaleType", android.widget.ImageView.ScaleType.class);
+            sXp.hook(m).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        Object self = chain.getThisObject();
+                        Object[] args = chain.getArgs().toArray();
+                        if (self == sCoverIv && args.length > 0) {
+                            args[0] = android.widget.ImageView.ScaleType.CENTER_CROP;
+                            return chain.proceed(args);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return chain.proceed();
+                }
+            });
+        } catch (Throwable t) {
+            Safety.fail("cc-cover-scale", t);
+        }
+    }
+
     private static void hookDispatchDraw(XposedInterface xposed,
                                          java.lang.reflect.Method m,
                                          final CcBigCardCorner.LogSink sink) {
@@ -1892,7 +1935,7 @@ final class CcMediaLayout {
     private static void mark(String suffix) {
         try {
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             java.io.File f = new java.io.File(dir, "medialayout." + suffix + ".mark");
             if (!f.exists()) {

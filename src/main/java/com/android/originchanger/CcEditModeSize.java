@@ -69,7 +69,10 @@ final class CcEditModeSize {
     //    GLASS_REFRACTION_AMOUNT_DP  位移量
     //    GLASS_DISPERSION         0 = 关色散（省 2 次采样）
     //
-    private static final boolean GLASS_ENABLED = true;
+    // 2026-12-28 关闭：LiquidGlassRenderer 每次都在 setColorUniform("uTintColor") 抛
+    // IllegalArgumentException（该 uniform 不是颜色类型），从未走到 setRenderEffect，
+    // 自研折射从未生效；留着只会每次开二级页抛异常并写 /sdcard/glass_*.txt。
+    private static final boolean GLASS_ENABLED = false;
 
     // ══════════════════════════════════════════════════════════════════
     // 二级菜单是否展开（供 QsTopBarStyler 判断要不要停用主面板滑条缩放）

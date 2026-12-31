@@ -28,12 +28,12 @@ import java.util.List;
  *   这样正常调试永远不会误触发，崩溃循环几秒内就会被拦住。
  *
  * ── 调试旁路 ─────────────────────────────────────────────
- *   存在文件 /data/user_de/0/com.android.systemui/batteryhollow.debug 时，
+ *   存在文件 /data/user_de/0/com.android.systemui/originchanger.debug 时，
  *   守卫完全失效（即使真在崩溃循环）。
  *   加功能/排查时：su -c "touch <该路径>"，结束后 rm 掉即可。
  *
  * ── 可观测性 ─────────────────────────────────────────────
- *   触发时写 batteryhollow.guard-tripped（含时间戳与连续次数），
+ *   触发时写 originchanger.guard-tripped（含时间戳与连续次数），
  *   重启后 logcat 被冲掉也能查到「模块为什么没生效」。
  *
  * 落盘只用 SystemUI 自己的 data 目录（uid 1000 一定可写）；
@@ -41,10 +41,10 @@ import java.util.List;
  */
 final class Guard {
 
-    private static final String TAG = "BatteryHollow";
-    private static final String NAME = "batteryhollow.guard";
-    private static final String NAME_TRIPPED = "batteryhollow.guard-tripped";
-    private static final String NAME_DEBUG = "batteryhollow.debug";
+    private static final String TAG = "OriginChanger";
+    private static final String NAME = "originchanger.guard";
+    private static final String NAME_TRIPPED = "originchanger.guard-tripped";
+    private static final String NAME_DEBUG = "originchanger.debug";
 
     /** 相邻两次装载间隔小于此值 → 视为「快速重启」 */
     private static final long FAST_RESTART_MS = 15_000L;

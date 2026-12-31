@@ -48,7 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class NetState {
 
-    private static final String TAG = "BatteryHollow";
+    private static final String TAG = "OriginChanger";
 
     interface Listener {
         void onNetStateChanged();
@@ -98,7 +98,7 @@ final class NetState {
 
     /** 制式兜底要问 TelephonyManager（binder），绝不放在 UI 线程上做 */
     private static final ExecutorService NET = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "BatteryHollow-net");
+        Thread t = new Thread(r, "OriginChanger-net");
         t.setDaemon(true);
         return t;
     });

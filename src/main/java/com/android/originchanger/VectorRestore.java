@@ -45,14 +45,14 @@ import java.util.List;
  *
  * 判定成功不再看 map 里有没有 "vector"（ART 的 [anon:InternalMmapVector] 会命中原生
  * 误判），只认四条硬证据：
- *   1) /data/user_de/0/com.android.systemui/batteryhollow.loaded 存在且 pid 对得上
+ *   1) /data/user_de/0/com.android.systemui/originchanger.loaded 存在且 pid 对得上
  *   2) /proc/<systemui>/maps 里有 /data/adb/modules/zygisk_vector/zygisk/arm64-v8a.so
- *   3) logcat 有 "BatteryHollow: render level=" 心跳
+ *   3) logcat 有 "OriginChanger: render level=" 心跳
  *   4) dumpsys StatusBar frame 高度 = 164
  */
 public final class VectorRestore {
 
-    private static final String PREF     = "bh_vector_restore8";
+    private static final String PREF     = "originchanger_vector_restore8";
     private static final String K_ZYG_TS = "zygote_restart_ts";
     private static final String K_RUNS   = "runs";
 
@@ -64,7 +64,7 @@ public final class VectorRestore {
     private static final String BAK  = "/data/local/tmp/bh_lspd_backup.db";
     private static final String PKG   = "com.android.originchanger";
     private static final String SCOPE = "com.android.systemui";
-    private static final String MARK  = "/data/user_de/0/com.android.systemui/batteryhollow.loaded";
+    private static final String MARK  = "/data/user_de/0/com.android.systemui/originchanger.loaded";
 
     private static final Object LOCK = new Object();
 
@@ -87,7 +87,7 @@ public final class VectorRestore {
             @Override public void line(String s) { }
         } : sink;
         Rep r = new Rep(out);
-        r.line("BatteryHollow v8 · 框架修复  " + SelfHeal.stamp(System.currentTimeMillis())
+        r.line("OriginChanger v8 · 框架修复  " + SelfHeal.stamp(System.currentTimeMillis())
                 + (auto ? "  [自动]" : "  [手动]"));
         r.line("按 2026-11-09 实机验证过的顺序修：ZN 熔断/禁用/denylist → zygote → Vector → SystemUI。\n");
 
@@ -107,7 +107,7 @@ public final class VectorRestore {
             r.line("\n== 心跳复核 ==");
             r.line(beat.trim().isEmpty() ? "(无输出)" : beat.trim());
             if (beat.contains("BEAT_OK=1")) {
-                return done(ctx, r, "已注入且模块在跑（SystemUI 有 zygisk_vector 映射 + logcat 有 BatteryHollow 心跳），本版什么都不做。");
+                return done(ctx, r, "已注入且模块在跑（SystemUI 有 zygisk_vector 映射 + logcat 有 OriginChanger 心跳），本版什么都不做。");
             }
         }
 
@@ -160,7 +160,7 @@ public final class VectorRestore {
         prefs(ctx).edit().putInt(K_RUNS, prefs(ctx).getInt(K_RUNS, 0) + 1).apply();
 
         if (ok) {
-            return done(ctx, r, "成功：SystemUI 已注入 zygisk_vector，BatteryHollow 正在渲染（logcat 有 BatteryHollow 心跳）。\n"
+            return done(ctx, r, "成功：SystemUI 已注入 zygisk_vector，OriginChanger 正在渲染（logcat 有 OriginChanger 心跳）。\n"
                     + "不要再去动 ZygiskNext 的「强制 DenyList」开关 —— 一开就全部失效。");
         }
         return done(ctx, r, "未成功。请把本报告发回。\n"
@@ -177,7 +177,7 @@ public final class VectorRestore {
         a.add("echo SUI=$SUI");
         a.add("SO=0; if [ -n \"$SUI\" ]; then SO=$(grep -c 'zygisk_vector/zygisk' /proc/$SUI/maps 2>/dev/null); fi");
         a.add("echo SUI_SO=$SO");
-        a.add("BEAT=$(logcat -d -t 3000 2>/dev/null | grep -c 'BatteryHollow: ')");
+        a.add("BEAT=$(logcat -d -t 3000 2>/dev/null | grep -c 'OriginChanger: ')");
         a.add("echo BEAT=$BEAT");
         a.add("if [ \"$SO\" -gt 0 ] && [ \"$BEAT\" -gt 0 ]; then echo BEAT_OK=1; else echo BEAT_OK=0; fi");
         return a;
@@ -299,7 +299,7 @@ public final class VectorRestore {
         a.add("cd $VD && ./cli status 2>&1 | head -8");
         a.add("./cli modules enable " + PKG + " 2>&1 | head -3");
         a.add("./cli scope set " + PKG + " " + SCOPE + " 2>&1 | head -3");
-        a.add("./cli modules ls 2>&1 | grep -i batteryhollow");
+        a.add("./cli modules ls 2>&1 | grep -i originchanger");
         a.add("mount | grep -i resource-cache || echo MOUNTS_CLEAN");
         return a;
     }
@@ -314,7 +314,7 @@ public final class VectorRestore {
         a.add("if [ -n \"$SUI\" ]; then echo SUI_SO=$(grep -c 'zygisk_vector/zygisk' /proc/$SUI/maps 2>/dev/null || echo 0); ");
         a.add("  grep 'zygisk_vector/zygisk' /proc/$SUI/maps 2>/dev/null | head -3; fi");
         a.add("echo HEIGHT=$(dumpsys window windows 2>/dev/null | grep -o 'StatusBar, frame=\\[Rect(0, 0 - [0-9]*, [0-9]*' | head -1 | grep -o '[0-9]*$')");
-        a.add("BEAT=$(logcat -d -t 3000 2>/dev/null | grep -c 'BatteryHollow: ')");
+        a.add("BEAT=$(logcat -d -t 3000 2>/dev/null | grep -c 'OriginChanger: ')");
         a.add("echo BEAT=$BEAT");
         a.add("SO=0; if [ -n \"$SUI\" ]; then SO=$(grep -c 'zygisk_vector/zygisk' /proc/$SUI/maps 2>/dev/null); fi");
         a.add("if [ \"$SO\" -gt 0 ] && [ \"$BEAT\" -gt 0 ]; then echo OK_FINAL=1; else echo OK_FINAL=0; fi");

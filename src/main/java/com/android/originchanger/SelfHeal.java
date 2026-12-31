@@ -40,7 +40,7 @@ import java.util.concurrent.TimeUnit;
  * exp_hook disable 倒退；**默认不自动软重启**（已实测无效且会打断手机），
  * 只有确实删掉 KSU 模块 disable 标记时才重启一次。
  *
- * 2026-11-09 v2 修正：首版用「logcat 里出现 batteryhollow」当健康兜底，
+ * 2026-11-09 v2 修正：首版用「logcat 里出现 originchanger」当健康兜底，
  * 结果被包名 / 安装 / Activity 启动日志污染（LOGCAT_HIT=46），误判「健康」
  * 而一次修复都没执行。现改为只认硬证据：模块加载标记、guard、
  * SystemUI 进程里的 LSPosed 注入痕迹、modules_*.log 实质内容。
@@ -58,7 +58,7 @@ public final class SelfHeal {
     public static final String ACTION_VERIFY = "com.android.originchanger.SELFHEAL_VERIFY";
     public static final String REPORT_PUBLIC = "/sdcard/Download/BH_selfheal_report.txt";
 
-    private static final String PREF = "bh_selfheal";
+    private static final String PREF = "originchanger_selfheal";
     private static final String K_PENDING  = "pending_verify";
     private static final String K_REPAIR   = "last_repair_ms";
     private static final String K_REBOOT   = "last_soft_reboot_ms";
@@ -127,7 +127,7 @@ public final class SelfHeal {
         }
 
         final Emitter e = new Emitter(out);
-        e.line("BatteryHollow 自愈 v3 · 深度诊断  " + stamp(now) + (auto ? "  [自动]" : "  [手动]"));
+        e.line("OriginChanger 自愈 v3 · 深度诊断  " + stamp(now) + (auto ? "  [自动]" : "  [手动]"));
         e.line("目标：定位 LSPosed 管理器「未激活」的根因；本版默认不自动软重启。");
         e.line("健康判据：模块加载标记 / guard / SystemUI 里的 LSPosed 注入痕迹 / modules 日志。\n"
                 + "（logcat 里出现包名不算证据——安装与 Activity 日志也会命中）\n");
@@ -273,7 +273,7 @@ public final class SelfHeal {
         final Sink out = sink == null ? NOOP : sink;
         final SharedPreferences p = prefs(ctx);
         Emitter e = new Emitter(out);
-        e.line("BatteryHollow 自愈 v3 · 验证  " + stamp(System.currentTimeMillis()));
+        e.line("OriginChanger 自愈 v3 · 验证  " + stamp(System.currentTimeMillis()));
         if (!p.getBoolean(K_PENDING, false)) {
             String r = "没有待验证的修复任务，未做任何改动。";
             e.line(r);
@@ -314,7 +314,7 @@ public final class SelfHeal {
 
     /**
      * 只用硬证据判断模块是否已被框架注入。
-     * 绝不把「logcat 里出现 batteryhollow」当证据：包名、安装、Activity 启动日志都会命中，
+     * 绝不把「logcat 里出现 originchanger」当证据：包名、安装、Activity 启动日志都会命中，
      * 2026-11-09 首版就是这样误报健康、导致修复链一次都没跑（LOGCAT_HIT=46 但标记=0）。
      */
     private static boolean isHealthy(Probe st, long repairMs, long injectBefore) {
@@ -408,7 +408,7 @@ public final class SelfHeal {
         a.add("echo \"MODLOG=$(f=$(ls -t /data/adb/lspd/log/modules_*.log 2>/dev/null | head -1); "
                 + "if [ -n \"$f\" ]; then wc -c < \"$f\"; else echo 0; fi)\"");
         // hook 专属日志（只做诊断展示，绝不作为健康判据）
-        a.add("echo \"LOGCAT_HIT=$(logcat -d -t 3000 2>/dev/null | grep -cE ' (BatteryHollow|BHSpeed|BH-): ')\"");
+        a.add("echo \"LOGCAT_HIT=$(logcat -d -t 3000 2>/dev/null | grep -cE ' (OriginChanger|OC-): ')\"");
         // 最硬的注入证据：SystemUI 进程里有没有 LSPosed 的内存映射 / framework.dex fd
         a.add("echo '--- injection evidence ---'");
         a.add("SUI=$(pidof com.android.systemui 2>/dev/null)");

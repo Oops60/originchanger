@@ -7,17 +7,24 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.Canvas
 import androidx.compose.material3.Text
+import androidx.compose.material3.Slider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -27,9 +34,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sign
+import kotlin.math.pow
+import kotlin.math.PI
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
@@ -88,7 +105,7 @@ private enum class Tab(val label: String, val symbol: SfSymbol) {
 
 @Composable
 private fun SettingsRoot() {
-    var tab by remember { mutableStateOf(Tab.Appearance) }
+    var tab by remember { mutableStateOf(Tab.ControlCenter) }
     val compact = remember { mutableFloatStateOf(0f) }
     val items = remember { Tab.entries.map { GlasmioTabItem(it, it.label, it.symbol) } }
 
@@ -213,6 +230,212 @@ private fun LazyListScope.controlCenterItems() {
                 subtitle = "原 qscard 能力",
                 systemName = "music.note",
             )
+        }
+    }
+    item("cc-corners") { CornerSettings() }
+}
+
+// ─────────────────────── 控制中心圆角设置（G3 连续打断）───────────────────────
+/**
+ * 与 SystemUI 侧 CcG3Corner 共用同一套超椭圆连续曲率公式与 CcCornerConfig 配置。
+ * 保存后按文件 mtime 通知 hook，下一次下拉控制中心即生效，无需重启 SystemUI。
+ */
+@Composable
+private fun CornerSettings() {
+    val ctx = LocalContext.current
+    var cfg by remember { mutableStateOf(CcCornerConfig.load(ctx)) }
+    var savedOk by remember { mutableStateOf(true) }
+
+    fun update(mutate: (CcCornerConfig.Config) -> Unit) {
+        val next = cfg.copy()
+        mutate(next)
+        savedOk = CcCornerConfig.save(ctx, next)
+        cfg = next
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        GlasmioGroupedList {
+            GlasmioListRow(
+                "圆角与连续曲率",
+                subtitle = "G3 连续打断圆角 · 与 SystemUI 同一套渲染",
+                systemName = "square.on.square",
+                showTopSeparator = false,
+            )
+        }
+
+        GlasmioGroupedList {
+            CornerPreview(cfg)
+        }
+
+        GlasmioGroupedList {
+            GlasmioSwitchPreference(
+                title = { Text("启用 G3 连续打断圆角") },
+                description = "关闭后恢复系统原生圆角",
+                checked = cfg.enabled,
+                onCheckedChange = { on -> update { it.enabled = on } },
+                showTopSeparator = false,
+            )
+            CornerSlider(
+                title = "G3 曲率指数 N",
+                value = cfg.g3N,
+                range = 2.0f..4.5f,
+                default = 2.3f,
+                suffix = "",
+                onValue = { v -> update { it.g3N = v } },
+            )
+            CornerSlider(
+                title = "2×2 连接区 / 媒体卡圆角",
+                value = cfg.bigCardDp,
+                range = 8f..60f,
+                default = 28f,
+                suffix = " dp",
+                onValue = { v -> update { it.bigCardDp = v } },
+            )
+            CornerSlider(
+                title = "4×1 横条圆角",
+                value = cfg.rowCardDp,
+                range = 8f..60f,
+                default = 28f,
+                suffix = " dp",
+                onValue = { v -> update { it.rowCardDp = v } },
+            )
+            GlasmioListRow(
+                "恢复默认",
+                subtitle = "N=2.3（iOS 圆润曲率） · 全部 28dp",
+                systemName = "arrow.counterclockwise",
+                onClick = {
+                    update {
+                        it.enabled = true
+                        it.g3N = 2.3f
+                        it.bigCardDp = 28f
+                        it.rowCardDp = 28f
+                    }
+                },
+            )
+        }
+
+        Note(
+            if (savedOk)
+                "保存后下拉控制中心即生效，无需重启 SystemUI。1×1 圆格与亮度/音量滑条保持正圆与胶囊，不受影响。"
+            else "保存失败：请检查应用存储权限。"
+        )
+    }
+}
+
+@Composable
+private fun CornerSlider(
+    title: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    default: Float,
+    suffix: String,
+    onValue: (Float) -> Unit,
+) {
+    Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = IosTypography.footnote, modifier = Modifier.weight(1f))
+            Text(
+                (if (suffix.isEmpty()) "%.2f".format(value) else "%.1f".format(value)) + suffix,
+                style = IosTypography.footnote,
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = onValue,
+            valueRange = range,
+        )
+        if (kotlin.math.abs(value - default) > 0.01f) {
+            Text(
+                "默认 ${if (suffix.isEmpty()) "%.2f".format(default) else "%.1f".format(default)}$suffix",
+                style = IosTypography.footnote,
+            )
+        }
+    }
+}
+
+/** 与 CcG3Corner 完全一致的超椭圆连续曲率 Path（N=2 圆弧，N>3 严格 G3）。 */
+private fun g3Path(rect: Size, radius: Float, exp: Double): Path {
+    val r = radius.coerceAtMost(minOf(rect.width, rect.height) / 2f)
+    val p = Path()
+    val l = 0f; val t = 0f; val rt = rect.width; val b = rect.height
+    fun corner(cx: Float, cy: Float, sx: Int, sy: Int, fromTop: Boolean) {
+        for (i in 0..32) {
+            val a = (PI / 2) * (if (fromTop) (32 - i) else i) / 32
+            val c = cos(a); val s = sin(a)
+            val x = (cx + sx * r * sign(c) * kotlin.math.abs(c).pow(exp)).toFloat()
+            val y = (cy + sy * r * sign(s) * kotlin.math.abs(s).pow(exp)).toFloat()
+            p.lineTo(x, y)
+        }
+    }
+    p.moveTo(l + r, t)
+    p.lineTo(rt - r, t)
+    corner(rt - r, t + r, +1, -1, true)
+    p.lineTo(rt, b - r)
+    corner(rt - r, b - r, +1, +1, false)
+    p.lineTo(l + r, b)
+    corner(l + r, b - r, -1, +1, true)
+    p.lineTo(l, t + r)
+    corner(l + r, t + r, -1, -1, false)
+    p.close()
+    return p
+}
+
+@Composable
+private fun CornerPreview(cfg: CcCornerConfig.Config) {
+    val scale = 0.32f           // 551px 宽卡 → 176dp 预览
+    val density = 4f
+    val cardW = 551f * scale
+    val cardH = 553f * scale
+    val rowH = 248f * scale
+    val gap = 56f * scale
+    val circleSize = 246f * scale
+    val rBig = (cfg.bigCardDp * density / 551f) * cardW
+    val rRow = (cfg.rowCardDp * density / 551f) * cardW
+    val exp = (2f / cfg.g3N).toDouble()
+    val fill = Color(0x55A0A8B4)
+    val stroke = Color(0x88D8DEE8)
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(300.dp)
+            .padding(horizontal = 18.dp, vertical = 12.dp)
+    ) {
+        val x0 = 0f
+        val x1 = cardW + gap
+        // 2×2 连接区 / 媒体卡
+        val big = g3Path(Size(cardW, cardH), rBig, exp)
+        translate(x0, 0f) {
+            drawPath(big, fill)
+            drawPath(big, stroke, style = Stroke(1.5.dp.toPx()))
+        }
+        // 右上 4×1 横条 ×2
+        val row = g3Path(Size(cardW, rowH), rRow, exp)
+        translate(x1, 0f) {
+            drawPath(row, fill)
+            drawPath(row, stroke, style = Stroke(1.5.dp.toPx()))
+        }
+        translate(x1, rowH + gap) {
+            drawPath(row, fill)
+            drawPath(row, stroke, style = Stroke(1.5.dp.toPx()))
+        }
+        // 左侧两个 4×1 横条
+        translate(x0, cardH + gap) {
+            drawPath(row, fill)
+            drawPath(row, stroke, style = Stroke(1.5.dp.toPx()))
+        }
+        translate(x0, cardH + gap * 2 + rowH) {
+            drawPath(row, fill)
+            drawPath(row, stroke, style = Stroke(1.5.dp.toPx()))
+        }
+        // 1×1 圆格（始终正圆）
+        val circle = g3Path(Size(circleSize, circleSize), circleSize / 2f, 2.0)
+        val cy = cardH + gap * 3 + rowH * 2
+        for (i in 0..3) {
+            translate(x1 + i * (circleSize + 14f), cy) {
+                drawPath(circle, fill)
+                drawPath(circle, stroke, style = Stroke(1.5.dp.toPx()))
+            }
         }
     }
 }

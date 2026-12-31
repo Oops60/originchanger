@@ -39,7 +39,7 @@ import io.github.libxposed.api.XposedModule;
  */
 final class SpeedHider {
 
-    private static final String TAG = "BH-Speed";
+    private static final String TAG = "OC-Speed";
     private static final String CLS_SPEED =
             "com.vivo.systemui.statusbar.network.VivoNetworkSpeedView";
 

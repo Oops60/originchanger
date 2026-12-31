@@ -48,6 +48,7 @@ final class CcBigCardCorner {
     private static final String TAG = "CcBigCorner";
 
     /** 目标圆角：28dp（vivo 原生 31dp，按 iOS 大卡量级小一点） */
+    /** 2026-12-27：保持原值不变，G3 平滑由 CcG3Corner 仅替换曲线实现。 */
     static final float TARGET_RADIUS_DP = 28f;
 
     /** 媒体卡 outline 测试半径（明显偏小，用于验证裁剪是否真的起作用） */
@@ -297,7 +298,7 @@ final class CcBigCardCorner {
                             }
                             if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
                             if ("equals".equals(method.getName())) return proxy == args[0];
-                            if ("toString".equals(method.getName())) return "BatteryHollowFilletProbe";
+                            if ("toString".equals(method.getName())) return "OriginChangerFilletProbe";
                             return null;
                         }
                     });
@@ -640,7 +641,8 @@ final class CcBigCardCorner {
                 tileModeOff = true;
             } catch (Throwable ignored) {
             }
-            // ② 关掉 G2 超椭圆，走普通圆角，避免和连接卡的形状不一致
+            // ② 关掉 G2 超椭圆（2026-12-27 实测：切换圆角档位/G2 会连带换掉
+            //    背景 drawable 导致透明彩色毛玻璃与图标重叠，保持 cc22 稳定材质）。
             boolean g2Off = false;
             try {
                 Method u = v.getClass().getMethod("setUseG2Corner", boolean.class);
@@ -1228,7 +1230,7 @@ final class CcBigCardCorner {
     private static void markText(String name, String text) {
         try {
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             java.io.File f = new java.io.File(dir, "bigcorner." + safe(name) + ".mark");
             java.io.FileWriter w = new java.io.FileWriter(f);
@@ -1244,7 +1246,7 @@ final class CcBigCardCorner {
     private static void mark(String suffix) {
         try {
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             java.io.File f = new java.io.File(dir, "bigcorner." + safe(suffix) + ".mark");
             java.io.FileWriter w = new java.io.FileWriter(f);

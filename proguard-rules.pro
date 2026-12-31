@@ -4,7 +4,7 @@
 
 # ---- Xposed 模块入口：LSPosed 通过 META-INF/xposed/java_init.list 里的
 #      全限定名反射加载，绝不能重命名或裁剪 ----
--keep class com.android.originchanger.BatteryHollowModule { *; }
+-keep class com.android.originchanger.OriginChangerModule { *; }
 -keep class com.android.originchanger.BootReceiver { *; }
 -keep class com.android.originchanger.RepairActivity { *; }
 -keep class com.android.originchanger.SettingsActivity { *; }

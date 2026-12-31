@@ -55,8 +55,13 @@ final class CcSliderBottomAlign {
             "com.vivo.systemuiplugin.systemui.qs.volume.VivoQsVolumeSlider",
     };
 
-    /** 需要补的像素数（dp）。实测 16px @ density 4。 */
-    private static final float DELTA_DP = 4f;
+    /**
+     * 2026-12-27 停用向下补偿：当年滑条高 528 时补 16px 才与睡眠齐平；
+     * 现在滑条本体已是 553px（1088..1641，与参考图 1640 一致），
+     * 再补 16px 会让可见白底画到 1655，比睡眠底边(1640)多出一截。
+     * 改为 0 并显式恢复 scaleY=1。
+     */
+    private static final float DELTA_DP = 0f;
 
     private static final int TAG_APPLIED =
             "originchanger.slider.scaley".hashCode();
@@ -131,7 +136,11 @@ final class CcSliderBottomAlign {
             float density = v.getResources().getDisplayMetrics().density;
             if (density <= 0) density = 4f;
             int delta = Math.round(DELTA_DP * density);
-            if (delta <= 0) return;
+            if (delta <= 0) {
+                v.setScaleY(1f);
+                v.setTag(TAG_APPLIED, 1f);
+                return;
+            }
 
             final float scale = (h + delta) / (float) h;
 

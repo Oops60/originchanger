@@ -417,12 +417,12 @@ final class CcIosTileHook {
         }
     }
 
-    /** 文件诊断：写 /data/user_de/0/.../batteryhollow/cciostile.diag.log（不依赖 logcat，不丢）。 */
+    /** 文件诊断：写 /data/user_de/0/.../originchanger/cciostile.diag.log（不依赖 logcat，不丢）。 */
     private static void diag(String msg) {
         java.io.FileWriter w = null;
         try {
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             w = new java.io.FileWriter(new java.io.File(dir, "cciostile.diag.log"), true);
             w.write(System.currentTimeMillis() + " " + msg + "\n");
@@ -592,7 +592,7 @@ final class CcIosTileHook {
     private static void mark(String suffix) {
         try {
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             java.io.File f = new java.io.File(dir, "cciostile." + suffix + ".mark");
             if (!f.exists()) {

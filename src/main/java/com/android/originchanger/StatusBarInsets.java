@@ -55,7 +55,7 @@ import io.github.libxposed.api.XposedInterface;
  */
 public final class StatusBarInsets {
 
-    private static final String TAG = "BH-Insets";
+    private static final String TAG = "OC-Insets";
     private static final String CLS_PROVIDER =
             "com.android.systemui.statusbar.layout.StatusBarContentInsetsProviderImpl";
     private static final String CLS_SB_VIEW =
@@ -1401,7 +1401,7 @@ public final class StatusBarInsets {
     private static volatile long sLastTrace = 0L;
     private static volatile int sPreDrawCount = 0;
     private static final String TRACE_FILE =
-            "/data/user_de/0/com.android.systemui/bh_insets_trace.txt";
+            "/data/user_de/0/com.android.systemui/originchanger_insets_trace.txt";
 
     /**
      * 落文件取证。Vector 的模块日志不进系统 logcat（实测 35s 两个 tag 全 0 行），

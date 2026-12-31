@@ -312,7 +312,7 @@ final class CcClassicStyler {
 
     private static void mark(String what) {
         try {
-            String name = "batteryhollow.ccclassic." + safe(what) + ".mark";
+            String name = "originchanger.ccclassic." + safe(what) + ".mark";
             String body = "yes:" + what + ":" + android.os.Process.myPid()
                     + ":" + java.lang.System.currentTimeMillis();
             for (String dir : MARK_DIRS) {

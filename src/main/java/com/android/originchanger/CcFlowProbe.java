@@ -43,7 +43,7 @@ final class CcFlowProbe {
             "com.vivo.systemuiplugin.systemui.vivoqscenter.mvvm.VivoSuperQSContainer";
 
     private static final String DIR =
-            "/data/user_de/0/com.android.systemui/batteryhollow/";
+            "/data/user_de/0/com.android.systemui/originchanger/";
 
     private CcFlowProbe() {}
 
@@ -130,16 +130,48 @@ final class CcFlowProbe {
         }
     }
 
+    /** 已达 256KB 上限的文件，记在内存里，避免热路径上每次调用都 stat 文件系统。 */
+    private static final java.util.HashSet<String> sFull = new java.util.HashSet<>();
+    private static volatile boolean sDirOk = false;
+
+    /** 进程名：SystemUI 与 musicwidgetmix 两个进程共用同一个日志文件，没它分不清谁写的。 */
+    private static final String PROC = procName();
+
+    private static String procName() {
+        try {
+            java.io.InputStream is = new java.io.FileInputStream("/proc/self/cmdline");
+            byte[] buf = new byte[128];
+            int n = is.read(buf);
+            is.close();
+            if (n <= 0) return "?";
+            String s = new String(buf, 0, n, java.nio.charset.StandardCharsets.UTF_8);
+            int z = s.indexOf('\0');
+            s = (z >= 0 ? s.substring(0, z) : s).trim();
+            return s.isEmpty() ? "?" : s;
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
     static void append(String file, String text) {
+        synchronized (sFull) {
+            if (sFull.contains(file)) return;
+        }
         try {
             File dir = new File(DIR);
-            if (!dir.exists()) dir.mkdirs();
+            if (!sDirOk) {
+                if (!dir.exists()) dir.mkdirs();
+                sDirOk = true;
+            }
             File target = new File(dir, file);
             // 上限保护：超过 256KB 直接不写，避免再出现 264MB 那种事故
-            if (target.exists() && target.length() > 262144) return;
+            if (target.exists() && target.length() > 262144) {
+                synchronized (sFull) { sFull.add(file); }
+                return;
+            }
             FileOutputStream fo = new FileOutputStream(target, true);
             try {
-                fo.write(text.getBytes("UTF-8"));
+                fo.write((PROC + " " + text).getBytes("UTF-8"));
             } finally {
                 fo.close();
             }

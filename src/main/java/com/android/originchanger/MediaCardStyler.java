@@ -5,6 +5,12 @@ import android.util.Log;
 import android.view.View;
 import android.widget.ImageButton;
 
+import android.content.ComponentName;
+import android.content.Context;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
+
 import java.lang.reflect.Method;
 
 import io.github.libxposed.api.XposedInterface;
@@ -33,6 +39,9 @@ final class MediaCardStyler {
     private static final java.util.Map<View, Boolean> PLAYING =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
+    /** 进程级 Context（SystemUI），用于查活跃 MediaSession 真实播放态。惰性缓存。 */
+    private static volatile android.content.Context sAppContext;
+
     /** ⚠ 2026-11-17 CPU 优化：日志限频计数器 */
     private static final java.util.concurrent.atomic.AtomicInteger DBG =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -58,7 +67,7 @@ final class MediaCardStyler {
         try {
             android.graphics.drawable.Drawable _d = iv.getDrawable();
             java.io.FileWriter _bf = new java.io.FileWriter(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/bigdraw.log", true);
+                    "/data/user_de/0/com.android.systemui/originchanger/bigdraw.log", true);
             _bf.write("called d=" + (_d == null ? "null" : _d.getClass().getSimpleName())
                     + " iw=" + (_d == null ? -1 : _d.getIntrinsicWidth())
                     + " vw=" + iv.getWidth() + "\n");
@@ -165,6 +174,7 @@ final class MediaCardStyler {
                         Object self = chain.getThisObject();
                         if (self instanceof android.widget.ImageView) {
                             android.widget.ImageView ib = (android.widget.ImageView) self;
+                            noteContext(ib);
                             String name = roleOf(ib);
                             if (name == null) {
                                 // 🔍 诊断：把没命中的 ImageView 记下来，
@@ -274,37 +284,11 @@ final class MediaCardStyler {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
                     Object self = chain.getThisObject();
-                    if (self instanceof android.widget.ImageView && !guard.get()) {
+                    if (self instanceof android.widget.ImageView) {
                         android.widget.ImageView iv = (android.widget.ImageView) self;
                         String role = roleOf(iv);
                         if ("ib_prev_song".equals(role) || "ib_next_song".equals(role)) {
-                            // 🔴 方案改：直接改 ImageView 的显示框（layout 宽高）。
-                            //   drawable 本身 169 够大，是 88×88 的显示框限制住了。
-                            //   scaleX 不行（动画重置）、换 drawable 不行（还是被框裁），
-                            //   所以直接把框改成目标尺寸。
-                            // 回到 scaleX + 关裁剪：不改 layout params（那个会撑开父容器、
-                            // 导致三键上移、文字被挤）。scaleX 不改变测量，布局稳定。
-                            try {
-                                String key = role + "|" + System.identityHashCode(iv);
-                                if (!sBigIconDone.contains(key)) {
-                                    iv.setScaleX(1.8f);
-                                    iv.setScaleY(1.8f);
-                                    android.view.ViewParent vp = iv.getParent();
-                                    int g2 = 0;
-                                    while (vp != null && g2++ < 40) {
-                                        if (vp instanceof android.view.ViewGroup) {
-                                            android.view.ViewGroup vg =
-                                                    (android.view.ViewGroup) vp;
-                                            vg.setClipChildren(false);
-                                            vg.setClipToPadding(false);
-                                            vp = vg.getParent();
-                                        } else {
-                                            vp = vp.getParent();
-                                        }
-                                    }
-                                    sBigIconDone.add(key);
-                                }
-                            } catch (Throwable ignored) {}
+                            applyIconScale(iv, role);
                         }
                     }
                     return chain.proceed();
@@ -327,6 +311,7 @@ final class MediaCardStyler {
                         Object self = chain.getThisObject();
                         if (self instanceof android.widget.ImageView) {
                             android.widget.ImageView ib = (android.widget.ImageView) self;
+                            noteContext(ib);
                             String name = roleOf(ib);
                             if (name == null) return chain.proceed();
                             applyIconScale(ib, name);
@@ -369,9 +354,71 @@ final class MediaCardStyler {
         }
     }
 
+    /**
+     * 判断音乐当前是否正在播放。
+     *
+     * 🔴 2026-12-28 修复「play/pause 图标反了」：
+     *   之前只读 PLAYING map，而该 map 只在用户点击播放键时（performClick）才写入，
+     *   媒体卡初次 bind 时 map 为空 → 永远返回 false → 音乐在播却显示「▶ 播放」三角、
+     *   暂停却显示「⏸ 两条竖条」，正是图标反了的根因。
+     *
+     *   现在优先读取**真实** MediaSession 的 PlaybackState（SystemUI 有 MEDIA_CONTENT_CONTROL
+     *   权限，可查活跃会话）；拿不到时才回退到 PLAYING map（点击乐观反馈），最后默认 false。
+     */
     private static boolean isPlaying(android.widget.ImageView ib) {
+        Boolean real = realPlayingState();
+        if (real != null) return real;
         Boolean v = PLAYING.get(ib);
         return v != null && v;
+    }
+
+    /** 查询当前活跃 MediaSession 的真实播放状态；null 表示无法获取（回退 map）。 */
+    private static Boolean realPlayingState() {
+        // 节流：getActiveSessions 是 binder IPC，媒体按钮 setImageDrawable 可能高频触发。
+        // 缓存 300ms，避免主线程卡顿；播放态切换延迟最多 300ms，可接受。
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - sLastRealQuery < 300L && sRealState != null) return sRealState;
+        sLastRealQuery = now;
+        try {
+            android.content.Context ctx = sAppContext;
+            if (ctx == null) return null;
+            MediaSessionManager msm =
+                    (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (msm == null) return null;
+            ComponentName cn = new ComponentName(ctx,
+                    "com.android.systemui.SystemUIService");
+            java.util.List<MediaController> sessions = msm.getActiveSessions(cn);
+            if (sessions == null || sessions.isEmpty()) {
+                sRealState = null;
+                return null;
+            }
+            PlaybackState ps = sessions.get(0).getPlaybackState();
+            if (ps == null) {
+                sRealState = null;
+                return null;
+            }
+            int st = ps.getState();
+            boolean playing = st == PlaybackState.STATE_PLAYING
+                    || st == PlaybackState.STATE_BUFFERING;
+            sRealState = playing;
+            return playing;
+        } catch (Throwable t) {
+            sRealState = null;
+            return null;
+        }
+    }
+
+    private static volatile Boolean sRealState = null;
+    private static volatile long sLastRealQuery = 0L;
+
+    /** 从媒体按钮 view 的 Context 惰性缓存进程 Context（SystemUI），供查询 MediaSession。 */
+    private static void noteContext(android.view.View v) {
+        if (sAppContext != null || v == null) return;
+        try {
+            android.content.Context c = v.getContext();
+            if (c != null) sAppContext = c.getApplicationContext();
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void hookPlayState(XposedInterface api, LogSink log) {
@@ -436,10 +483,83 @@ final class MediaCardStyler {
      *   2. 缩放用**固定系数** 1.8，主卡实测 141px 是基准，别改。
      */
     private static void applyIconScale(android.widget.ImageView iv, String role) {
-        // 完全恢复系统原生：不做任何缩放。
-        // 结论：只要 setScaleX(1.8)，进入二级菜单再返回的动画期间
-        // 就会闪现小图标（新 bind 的实例 scale 被重置，我们来不及补）。
-        // 用户要求：宁可保持原生尺寸，也不要动画闪小图标。
+        try {
+            if ("ib_prev_song".equals(role) || "ib_next_song".equals(role)) {
+                // prev/next 固定 1.8 倍（中心 pivot），幂等校对——vivo 重 bind 或动画重置
+                // scale 时下一帧绘制前就会被补回，不再出现「一会儿 1.0 小、一会儿 1.8 大」。
+                float w = iv.getWidth(), h = iv.getHeight();
+                if (w <= 0 || h <= 0) return;
+                if (Math.abs(iv.getPivotX() - w / 2f) > 0.5f) iv.setPivotX(w / 2f);
+                if (Math.abs(iv.getPivotY() - h / 2f) > 0.5f) iv.setPivotY(h / 2f);
+                if (Math.abs(iv.getScaleX() - 1.8f) > 0.005f
+                        || Math.abs(iv.getScaleY() - 1.8f) > 0.005f) {
+                    iv.setScaleX(1.8f);
+                    iv.setScaleY(1.8f);
+                }
+                alignVerticalCenterToPlay(iv);
+            }
+            // play 保持原生比例，作为 prev/next 的对齐基准
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 把 prev/next 图标的屏幕视觉中心 Y 对齐到同一行播放键图标中心（幂等反推，不累加）。 */
+    private static void alignVerticalCenterToPlay(android.widget.ImageView iv) {
+        android.widget.ImageView play = findRowPlayIcon(iv);
+        if (play == null || play.getWidth() <= 0) return;
+        int[] il = new int[2], pl = new int[2];
+        iv.getLocationOnScreen(il);
+        play.getLocationOnScreen(pl);
+        float myCenterY = il[1] + (iv.getHeight() * iv.getScaleY()) / 2f;
+        float playCenterY = pl[1] + (play.getHeight() * play.getScaleY()) / 2f;
+        float delta = playCenterY - myCenterY;
+        if (Math.abs(delta) > 0.5f && Math.abs(delta) < 150f) {
+            iv.setTranslationY(iv.getTranslationY() + delta);
+        }
+    }
+
+    /** 在图标祖先链向上找同时包含同排播放键 ImageView 的容器，取离自己最近的一个。 */
+    private static android.widget.ImageView findRowPlayIcon(android.widget.ImageView iv) {
+        android.view.ViewParent p = iv.getParent();
+        for (int depth = 0; depth < 6 && p instanceof android.view.ViewGroup; depth++) {
+            android.widget.ImageView best = null;
+            float bestDx = Float.MAX_VALUE;
+            best = searchPlayInGroup((android.view.ViewGroup) p, iv, best, new float[]{bestDx});
+            if (best != null) return best;
+            p = p.getParent();
+        }
+        return null;
+    }
+
+    private static android.widget.ImageView searchPlayInGroup(android.view.ViewGroup g,
+                                                              android.widget.ImageView self,
+                                                              android.widget.ImageView best,
+                                                              float[] bestDxArr) {
+        float bestDx = bestDxArr[0];
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View ch = g.getChildAt(i);
+            if (ch == self) continue;
+            if (ch instanceof android.widget.ImageView && ch.getWidth() > 0) {
+                String r = roleOf(ch);
+                if ("ib_play_pause".equals(r)) {
+                    int[] il = new int[2], pl = new int[2];
+                    self.getLocationOnScreen(il);
+                    ch.getLocationOnScreen(pl);
+                    float cy1 = il[1] + self.getHeight() / 2f;
+                    float cy2 = pl[1] + ch.getHeight() / 2f;
+                    if (Math.abs(cy1 - cy2) < 120f) {
+                        float dx = Math.abs((pl[0] + ch.getWidth() / 2f) - (il[0] + self.getWidth() / 2f));
+                        if (dx < bestDx) { bestDx = dx; best = (android.widget.ImageView) ch; }
+                    }
+                }
+            }
+            if (ch instanceof android.view.ViewGroup && !(ch instanceof android.widget.ImageView)) {
+                best = searchPlayInGroup((android.view.ViewGroup) ch, self, best, bestDxArr);
+                bestDx = bestDxArr[0];
+            }
+        }
+        bestDxArr[0] = bestDx;
+        return best;
     }
 
     /*
@@ -499,13 +619,6 @@ final class MediaCardStyler {
     private static void resetWalk(View v, int[] n) {
         if (v == null) return;
         if (v instanceof android.widget.ImageView) {
-            // 🔴🔴 兜底：不靠 id 名，直接按位置识别播放按钮图标。
-            //   实测结构：menu_prev / menu_play_control / menu_next（RelativeLayout）
-            //   各套一层 layout_content → rl_icon → iv_menu_item（ImageView）。
-            //   图标 id 是 iv_menu_item，不在 isMediaButton 名单里，
-            //   只能靠父链识别；返回二级菜单时父链上某层可能拿不到 id，
-            //   于是 roleOf 返回 null，图标就保持原生小尺寸。
-            //   这里按父链里的容器名 + 图标宽度定角色，不再依赖图标自身 id。
             android.widget.ImageView ivf = (android.widget.ImageView) v;
             if (ivf.getWidth() >= 60 && ivf.getWidth() <= 200) {
                 String lr = null;
@@ -538,31 +651,10 @@ final class MediaCardStyler {
                     n[0]++;
                     return;
                 }
-        }
-        if (v instanceof android.widget.ImageView) {
-            try {
-                String _nm = null;
-                int _id = v.getId();
-                if (_id != View.NO_ID) _nm = v.getResources().getResourceEntryName(_id);
-                android.widget.ImageView _iv0 = (android.widget.ImageView) v;
-                java.io.FileWriter _fw = new java.io.FileWriter(
-                        "/data/user_de/0/com.android.systemui/batteryhollow/walk.log", true);
-                _fw.write("img nm=" + _nm + " w=" + _iv0.getWidth()
-                        + " sx=" + _iv0.getScaleX() + " vis=" + _iv0.getVisibility() + "\n");
-                _fw.close();
-            } catch (Throwable ignored) {}
+            }
             String role = roleOf(v);
             if (role != null) {
-                android.widget.ImageView iv = (android.widget.ImageView) v;
-                if (iv.getTranslationX() != 0f) iv.setTranslationX(0f);
-                if (iv.getTranslationY() != 0f) iv.setTranslationY(0f);
-                android.view.ViewParent vp = iv.getParent();
-                if (vp instanceof View) {
-                    View pv = (View) vp;
-                    if (pv.getTranslationX() != 0f) pv.setTranslationX(0f);
-                    if (pv.getTranslationY() != 0f) pv.setTranslationY(0f);
-                }
-                applyIconScale(iv, role);
+                applyIconScale((android.widget.ImageView) v, role);
                 n[0]++;
                 return;
             }
@@ -573,7 +665,6 @@ final class MediaCardStyler {
                 resetWalk(g.getChildAt(i), n);
             }
         }
-    }
     }
 
     static int reapplyScalesGlobal(View anyView) {
@@ -608,21 +699,7 @@ final class MediaCardStyler {
 
     /** 🔍 诊断：记录 roleOf 没命中的 ImageView（id 名 + 父链 + 宽度）。 */
     private static void markMiss(String info) {
-        if (MISS_SEEN.size() >= 200) return;
-        if (!MISS_SEEN.add(info)) return;
-        try {
-            java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
-            if (!dir.exists()) dir.mkdirs();
-            java.io.FileOutputStream fo = new java.io.FileOutputStream(
-                    new java.io.File(dir, "mediabtn.miss.mark"), true);
-            try {
-                fo.write((info + "\n").getBytes("UTF-8"));
-            } finally {
-                fo.close();
-            }
-        } catch (Throwable ignored) {
-        }
+        // 已停用：全局 setImageDrawable 高频回调，落盘会无限膨胀并拖卡主线程
     }
 
     private static final java.util.Set<String> MISS_SEEN =
@@ -639,20 +716,7 @@ final class MediaCardStyler {
      */
 
     private static void markHit(String name) {
-        if (HIT_SEEN.size() >= 40) return;
-        try {
-            java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
-            if (!dir.exists()) dir.mkdirs();
-            java.io.FileOutputStream fo = new java.io.FileOutputStream(
-                    new java.io.File(dir, "mediabtn.hit.mark"), true);
-            try {
-                fo.write((name + "\n").getBytes("UTF-8"));
-            } finally {
-                fo.close();
-            }
-        } catch (Throwable ignored) {
-        }
+        // 已停用：旧代码漏了 HIT_SEEN.add 导致永不触发上限，无限写盘
     }
 
     /** 取按钮里真正的图标 ImageView（新版按钮本身是 RelativeLayout）。 */

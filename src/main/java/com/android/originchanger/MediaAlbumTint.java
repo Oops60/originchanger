@@ -181,7 +181,7 @@ final class MediaAlbumTint {
     }
     private static void dlog(String s) {
         try {
-            java.io.FileWriter w = new java.io.FileWriter("/data/user_de/0/com.android.systemui/batteryhollow/tintdbg.log", true);
+            java.io.FileWriter w = new java.io.FileWriter("/data/user_de/0/com.android.systemui/originchanger/tintdbg.log", true);
             w.write(s + "\n");
             w.close();
         } catch (Throwable ignored) {
@@ -225,7 +225,7 @@ final class MediaAlbumTint {
 
         // 🔍 诊断：把 metadata 的关键字段打出来
         try {
-            java.io.FileWriter _w = new java.io.FileWriter("/data/user_de/0/com.android.systemui/batteryhollow/tintdbg.log", false);
+            java.io.FileWriter _w = new java.io.FileWriter("/data/user_de/0/com.android.systemui/originchanger/tintdbg.log", false);
             _w.write("title=" + title + "\n");
             _w.write("artist=" + artist + "\n");
             android.graphics.Bitmap _a1 = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);

@@ -140,7 +140,7 @@ hook getTileLayoutConfig():
 ## 6. 当前代码状态
 
 - ✅ `TileModelProbe.java` 已创建（只读探测）
-- ✅ 已挂到 `BatteryHollowModule.installHooks` + `PluginLoaderProbe.onPluginLoader`
+- ✅ 已挂到 `OriginChangerModule.installHooks` + `PluginLoaderProbe.onPluginLoader`
 - ✅ 编译通过（276087 字节）
 - ⏸️ **未部署**（遵守用户要求）
 - 📋 下一步：部署探测版 → 拿 `/sdcard/tile_probe.txt` → 确定构造方式

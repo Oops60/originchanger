@@ -32,6 +32,16 @@ final class CcGridTuner {
 
     static final int RES_GRID_H_SPACING    = 0x77071f7f;
     static final int RES_GRID_V_SPACING    = 0x77071f81;
+    /**
+     * 下半 4 列圆格（GridViewHolder / 嵌套 SpringGridLayoutManager）的额外行距。
+     * 真机 jadx 实证：GridSpacingItemDecoration.outRect.top =
+     *   vivo_super_qs_grid_no_label_row_extra_spacing(32) + vivo_super_qs_grid_vertical_spacing(24) = 56
+     * 而格子自身高 = 部件 246 + grid_vertical_spacing 24 = 270
+     * ⇒ 行 stride 326，可见间距 24 + 56 = 80（上半改 flow_row_spacing 对它无效）。
+     * 目标可见间距 56 ⇒ 把本值 8dp(32px) 降到 2dp(8px)：
+     *   outRect.top = 8 + 24 = 32，stride = 270 + 32 = 302，可见间距 = 24 + 32 = 56。
+     */
+    static final int RES_GRID_NO_LABEL_EXTRA = 0x77071f80;
     static final int RES_GRID_INSET_BOTTOM = 0x77071f82;
     static final int RES_GRID_INSET_H      = 0x77071f83;
     static final int RES_GRID_INSET_TOP    = 0x77071f84;
@@ -52,7 +62,24 @@ final class CcGridTuner {
      *   改 View 的 padding 无效（行高来自 LayoutManager，与 padding 无关，
      *   ui3 pad40 与 ui6/ui9 pad28 的格子高都是 328 已实证）。
      */
-    static final int RES_FLOW_ROW_SPACING  = 0x77071f4d;
+    /**
+     * ★ 2026-12-26 真机实测改正：**0x77071f77**，不是 0x77071f4d。
+     *
+     * 证据（gridtuner.dimens.mark + gridtuner.qsutils.mark 同一次开机）：
+     *   dimens :  1996955511  com.vivo.systemuiplugin:dimen/
+     *                         vivo_super_qs_flow_row_spacing = 80
+     *   qsutils:  getFixedDimensionPixelSize 0x77071f77 orig=80 out=80
+     *             getFixedDimensionPixelOffset 0x77071f77 orig=80 out=80
+     *   flowlm :  first firstLayoutManager cellHeight=328 (=80+248) ← 改之前
+     *             first firstLayoutManager cellHeight=304 (=80+248-24)
+     * 1996955511 = 0x77071f77 ⇒ 行距真源就是这个 ID。
+     * 旧值 0x77071f4d 是另一版插件 APK 的编号，读不到，所以前几轮
+     * 「把行距改成 14dp」几何完全没变。
+     *
+     * 同时确认：vivo_super_qs_flow_child_spacing = 1996955510 = 0x77071f76
+     * （也是 80，属于部件内部留白，本文件不动它）。
+     */
+    static final int RES_FLOW_ROW_SPACING  = 0x77071f77;
     /** 滑条图标距胶囊底部的 margin（原生 11.4dp） */
     static final int RES_SEEKBAR_ICON_MARGIN = 0x77071ddb;
 
@@ -324,21 +351,16 @@ final class CcGridTuner {
     private static final float GRID_H_SPACING_DP = 20f;
 
     /**
-     * flow_row_spacing 的目标值。
+     * flow_row_spacing 的目标值：14dp = 56px（参考图 ref_cc.jpg 的可见间距）。
      *
-     * ⚠ 2026-12-26 改回原生 20dp（即本分支恒为 no-op）：
-     *   静态实证 + 实测都表明「格子像素高 == FlowLayoutManager.cellHeight
-     *   == flow_row_spacing + tile_1x2_height」，而可见上下间距 == flow_row_spacing。
-     *   但过去几轮在 dimen 层把这里改成 14dp 后**几何完全没变**
-     *   （ui9/ui10/ui11 三个 dump 一模一样），说明这条 dimen 通路在
-     *   真机上并没有真正作用到布局。
-     *
-     *   现在改由 {@link CcCellHeight} 在 onAttachedToWindow 之后直接修正
-     *   cellHeight（328 -> 304），与资源 ID / 名字表无关，确定可验证。
-     *   这里保持 20dp 是为了**避免双重扣减**（若 dimen 通路哪天真的生效了，
-     *   会变成 304-24=280）。要恢复纯 dimen 方案时再改回来。
+     * 原生 20dp = 80px，所以：
+     *   1 行格 / 4×1 行卡 : 248 + 80 = 328  →  248 + 56 = 304
+     *   2 行卡            : 2×328  = 656  →  2×304  = 608
+     *   可见上下间距      : 80           →  56   ✓ 与参考图一致
+     * FlowLayoutManager.cellHeight 与部件自身高都从这里派生，
+     * 一个值同时修好格子高和可见间距。
      */
-    private static final float FLOW_ROW_SPACING_DP = 20f;
+    private static final float FLOW_ROW_SPACING_DP = 14f;
 
     /** 目标左右内缩（原生 -6dp -> +4dp，让面板有 iOS 那样的留白） */
     private static final float GRID_INSET_H_DP = -6f;  // 原生 -6dp（不调）
@@ -451,7 +473,8 @@ final class CcGridTuner {
     }
 
     /** 打开 dimen dump（2026-12-12 排查放大失效用）。排查完成，已关闭。 */
-    private static final boolean DIMEN_DUMP_ON = true;
+    /** 已关闭：避免每次调 dimen 都写 gridtuner.*.mark（文件曾长到 584KB）。 */
+    private static final boolean DIMEN_DUMP_ON = false;
 
     /**
      * 资源名反查（leafToResId）总开关。
@@ -499,7 +522,7 @@ final class CcGridTuner {
     private static void appendMark(String suffix, String text) {
         try {
             java.io.File dir = new java.io.File(
-                    "/data/user_de/0/com.android.systemui/batteryhollow/");
+                    "/data/user_de/0/com.android.systemui/originchanger/");
             if (!dir.exists()) dir.mkdirs();
             java.io.FileOutputStream fo = new java.io.FileOutputStream(
                     new java.io.File(dir, "gridtuner." + suffix + ".mark"), true);
@@ -602,6 +625,7 @@ final class CcGridTuner {
         switch (resId) {
             case RES_GRID_H_SPACING: return "grid_h_spacing";
             case RES_GRID_V_SPACING: return "grid_v_spacing";
+            case RES_GRID_NO_LABEL_EXTRA: return "grid_no_label_row_extra_spacing";
             case RES_FLOW_ROW_SPACING: return "flow_row_spacing";
             case RES_GRID_INSET_BOTTOM: return "grid_inset_bottom";
             case RES_GRID_INSET_H: return "grid_inset_h";
@@ -654,6 +678,7 @@ final class CcGridTuner {
         switch (leaf) {
             case "vivo_super_qs_grid_horizontal_spacing": return RES_GRID_H_SPACING;
             case "vivo_super_qs_grid_vertical_spacing": return RES_GRID_V_SPACING;
+            case "vivo_super_qs_grid_no_label_row_extra_spacing": return RES_GRID_NO_LABEL_EXTRA;
             case "vivo_super_qs_flow_row_spacing": return RES_FLOW_ROW_SPACING;
             case "vivo_super_qs_grid_wrapper_inset_bottom": return RES_GRID_INSET_BOTTOM;
             case "vivo_super_qs_grid_wrapper_inset_h": return RES_GRID_INSET_H;
@@ -804,12 +829,17 @@ final class CcGridTuner {
             if (density < 0.5f || density > 8f) return origPx;
             return Math.round(GRID_SPACING_DP * density);
         }
+        if (resId == RES_GRID_NO_LABEL_EXTRA) {
+            // 原生 8dp=32px → 目标 2dp=8px（下半圆格可见间距 80 → 56）
+            density = origPx / 8f;
+            if (density < 0.5f || density > 8f) return origPx;
+            return Math.round(2f * density);
+        }
         if (resId == RES_FLOW_ROW_SPACING) {
             // 原生 20dp = 80px → 目标 14dp = 56px（行高 -24，可见间距 80 → 56）
             density = origPx / 20f;
             if (density < 0.5f || density > 8f) return origPx;
             int out = Math.round(FLOW_ROW_SPACING_DP * density);
-            CcFlowProbe.append("flowspacing.mark", "rowSpacing " + origPx + "->" + out + "\n");
             return out;
         }
         if (resId == RES_GRID_H_SPACING) {

@@ -739,7 +739,7 @@ final class MiniHub {
         } catch (Throwable ignored) {
         }
         out.add(APP_STATE_PATH);
-        out.add("/data/user_de/0/com.android.systemui/batteryhollow/minihub.txt");
+        out.add("/data/user_de/0/com.android.systemui/originchanger/minihub.txt");
         return out.toArray(new String[0]);
     }
 

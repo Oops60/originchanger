@@ -96,7 +96,7 @@ com.vivo.systemuiplugin             ← 插件（与 SystemUI 同进程，但独
 - vivo 的 QS 容器类（SystemUI 主 dex）：`com.vivo.systemui.qs.BaseQsStatusContainer`
 - 磁贴视图类：`...os7.VivoSuperQSConnectGroupTileViewImpl`（父 `VivoSuperQSGroupTileViewImpl`）
 - 磁贴 MVVM：`TileType / TileSizeEnum / VivoQSModel / QSConnectGroupTileInteractor / SuperQSTileRepository`
-- 既有模块（batteryhollow）已在这些类上稳定 hook（见 §5 已有能力）
+- 既有模块（originchanger）已在这些类上稳定 hook（见 §5 已有能力）
 
 ### 2.2 面板背景（控制中心/通知栏共用）
 
@@ -221,7 +221,7 @@ HyperChanger 操作 `MiuiQSPanel` footer 里的 dataUsage。
 | P2-2 | 数据用量卡片 | applyDataUsageStyling | 1 天 | 🟡 |
 | P2-3 | 页签指示器 pill | pageIndicatorStyle | 1 天 | 🟡 |
 
-## 5. 已有基础（batteryhollow 合并模块）可直接复用的部分
+## 5. 已有基础（originchanger 合并模块）可直接复用的部分
 
 - **插件 ClassLoader 捕获**：`PluginLoaderProbe`（hook `ClassLoader.loadClass` + `PluginInstance` 构造 + 兜底轮询）——所有插件类 hook 的前置
 - **插件类 hook 先例**：`Grid4`（网络卡 2x2 + WiFi 矢量）、`QsNetworkCardStyler`（connect 卡片样式）、`MediaCardStyler`（媒体按钮）——证明 `VivoSuperQS*TileViewImpl` 系列**只要不在布局/材质上越界就稳定**
@@ -255,8 +255,8 @@ HyperChanger 操作 `MiuiQSPanel` footer 里的 dataUsage。
 | `D:\rom\iqoo15\decoded\smali\com\vivo\systemui\statusbar\panel\background\VivoDynamicBlurBg.smali` | 面板动态模糊入口 |
 | `D:\rom\iqoo15\decoded\smali\com\vivo\systemui\qs\BaseQsStatusContainer.smali` | vivo QS 容器（电量/亮度/头部） |
 | `D:\rom\iqoo15\dump\SystemUIPlugin.apk` | 插件 APK（磁贴 MVVM 与卡片类所在，待反编译） |
-| `D:\rom\lspbuild2\src\main\java\com\vivo\batteryhollow\PluginLoaderProbe.java` | 插件 ClassLoader 捕获（可复用） |
-| `D:\rom\lspbuild2\src\main\java\com\vivo\batteryhollow\Grid4.java` | 既有插件卡片 hook 先例 |
+| `D:\rom\lspbuild2\src\main\java\com\vivo\originchanger\PluginLoaderProbe.java` | 插件 ClassLoader 捕获（可复用） |
+| `D:\rom\lspbuild2\src\main\java\com\vivo\originchanger\Grid4.java` | 既有插件卡片 hook 先例 |
 
 ---
 

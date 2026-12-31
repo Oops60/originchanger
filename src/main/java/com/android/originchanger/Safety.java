@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 final class Safety {
 
-    private static final String TAG = "BatteryHollow";
+    private static final String TAG = "OriginChanger";
     private static final long WINDOW_MS = 10_000L;
     private static final int LIMIT = 20;
 
