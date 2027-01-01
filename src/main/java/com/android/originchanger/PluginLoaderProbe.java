@@ -527,6 +527,8 @@ final class PluginLoaderProbe {
             try { CcDetailRadiusProbe.install(sXposed, cl); } catch (Throwable t) { use.log(Log.WARN, TAG, "CcDetailRadiusProbe failed: " + t); }
         }
         try { CcDetailRadiusApply.install(sXposed, cl); } catch (Throwable t) { use.log(Log.WARN, TAG, "CcDetailRadiusApply failed: " + t); }
+        // 控制中心多页：右侧页码标志 + 上下滑动切页 + 七合一页
+        try { CcPages.install(sXposed, cl); } catch (Throwable t) { use.log(Log.WARN, TAG, "CcPages failed: " + t); }
         // ⏸ CcMediaOutlineHook 停用（事后改 outline 一律无效，已实测多次）
         if (false) {
             try {
@@ -1026,6 +1028,18 @@ final class PluginLoaderProbe {
                         use.log(priority, tag, msg);
                     }
                 });
+                // 音量键音量条（VivoVolumeDialogImpl$BriefDialog）：尺寸/位置对齐 iOS 参考图
+                // 胶囊 160×592@740 → 173×546@838（水平不动，仍在右侧）
+                try {
+                    VolumeBriefStyle.install(api, cl, new CcBigCardCorner.LogSink() {
+                        @Override
+                        public void log(int priority, String tag, String msg) {
+                            use.log(priority, tag, msg);
+                        }
+                    });
+                } catch (Throwable t) {
+                    use.log(Log.WARN, TAG, "VolumeBriefStyle install failed: " + t);
+                }
                 // ══════════════════════════════════════════════════════
                 // 2026-12-10 停用 CcIconScale
                 // ══════════════════════════════════════════════════════

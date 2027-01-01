@@ -153,6 +153,7 @@ final class SignalStyler {
             //    闪回 64x45 发虚位图，且一旦闪回就不再恢复 —— REASSERT 轮询在 host
             //    detach 后可能停掉）。从 setImageDrawable 源头即时纠正，覆盖所有副本。
             installWifiDrawableGuard(xposed, sink);
+            installWifiResourceGuard(xposed, sink);
 
             // 9) 独立的 wifi 重申链：不依赖 groups / host attach，开机起就常驻。
             //    锁屏副本首次装配时 vivo 可能根本不经过 setImageDrawable 的守卫
@@ -236,9 +237,42 @@ final class SignalStyler {
                 IN_GUARD.set(Boolean.TRUE);
                 try {
                     StackedBarsDrawable d = StackedBarsDrawable.wifiOnly();
+                    // 继承系统刚设好的强度等级：系统换图时是先 setImageDrawable(新图)
+                    // 再 setImageLevel(level)，我们在 800ms 轮询里把图换掉，若不继承
+                    // 等级就会被重置成默认 4（永远满格）。
+                    if (cur != null) d.setWifiLevel(cur.getLevel());
                     d.setColor(StatusBarColor.resolve(iv));
                     iv.setImageDrawable(d);
                     WIFI_OWNED.put(iv, "WIFI");
+                    if (WIFI_TREE_DBG.getAndIncrement() < 2) {
+                        try {
+                            StringBuilder sb = new StringBuilder("wifi glyph tree:");
+                            View node = iv;
+                            for (int lvl = 0; lvl < 7 && node != null; lvl++) {
+                                sb.append(" | ").append(lvl).append("=").append(node.getClass().getName())
+                                        .append("[l=").append(node.getLeft()).append(" t=").append(node.getTop())
+                                        .append(" w=").append(node.getWidth()).append(" h=").append(node.getHeight())
+                                        .append("]");
+                                android.view.ViewParent vp = node.getParent();
+                                if (!(vp instanceof View)) break;
+                                View par = (View) vp;
+                                if (par instanceof android.view.ViewGroup) {
+                                    android.view.ViewGroup vg = (android.view.ViewGroup) par;
+                                    sb.append(" {siblings:");
+                                    for (int i = 0; i < vg.getChildCount() && i < 10; i++) {
+                                        View ch = vg.getChildAt(i);
+                                        sb.append(" ").append(ch.getClass().getSimpleName())
+                                                .append("[").append(ch.getLeft()).append(",").append(ch.getTop())
+                                                .append(",").append(ch.getWidth()).append("x").append(ch.getHeight())
+                                                .append(ch.getVisibility() == View.VISIBLE ? "" : ",GONE").append("]");
+                                    }
+                                    sb.append("}");
+                                }
+                                node = par;
+                            }
+                            if (sinkRef != null) sinkRef.log(Log.INFO, TAG, sb.toString());
+                        } catch (Throwable ignored) {}
+                    }
                 } catch (Throwable ignored) {
                 } finally {
                     IN_GUARD.set(Boolean.FALSE);
@@ -987,6 +1021,9 @@ final class SignalStyler {
 
     private static final java.util.concurrent.atomic.AtomicInteger DBG =
             new java.util.concurrent.atomic.AtomicInteger(0);
+    /** 一次性诊断：打印 wifi ImageView 的父链与兄弟节点（定位槽位用） */
+    private static final java.util.concurrent.atomic.AtomicInteger WIFI_TREE_DBG =
+            new java.util.concurrent.atomic.AtomicInteger(0);
 
     /** 我们画过字样的 wifi 图标 view -> 当时的 label（弱键，值为纯字符串） */
     private static final Map<ImageView, String> WIFI_OWNED = new java.util.WeakHashMap<>();
@@ -1077,9 +1114,38 @@ final class SignalStyler {
                     d.setAlpha(255);
                     try {
                         int lvl = argD.getLevel();
-                        d.setLevel(lvl);
+                        d.setWifiLevel(lvl);   // 不能用 setLevel：lvl=0 会被 mLevel==0 吞掉
                     } catch (Throwable ignored) {}
                     WIFI_OWNED.put(iv, "WIFI");
+                    if (WIFI_TREE_DBG.getAndIncrement() < 2) {
+                        try {
+                            StringBuilder sb = new StringBuilder("wifi tree:");
+                            View cur = iv;
+                            for (int lvl = 0; lvl < 7 && cur != null; lvl++) {
+                                sb.append(" | ").append(lvl).append("=").append(cur.getClass().getName())
+                                        .append("[l=").append(cur.getLeft()).append(" t=").append(cur.getTop())
+                                        .append(" w=").append(cur.getWidth()).append(" h=").append(cur.getHeight())
+                                        .append("]");
+                                android.view.ViewParent vp = cur.getParent();
+                                if (!(vp instanceof View)) break;
+                                View par = (View) vp;
+                                if (par instanceof android.view.ViewGroup) {
+                                    android.view.ViewGroup vg = (android.view.ViewGroup) par;
+                                    sb.append(" {siblings:");
+                                    for (int i = 0; i < vg.getChildCount() && i < 10; i++) {
+                                        View ch = vg.getChildAt(i);
+                                        sb.append(" ").append(ch.getClass().getSimpleName())
+                                                .append("[").append(ch.getLeft()).append(",").append(ch.getTop())
+                                                .append(",").append(ch.getWidth()).append("x").append(ch.getHeight())
+                                                .append(ch.getVisibility() == View.VISIBLE ? "" : ",GONE").append("]");
+                                    }
+                                    sb.append("}");
+                                }
+                                cur = par;
+                            }
+                            sink.log(Log.INFO, TAG, sb.toString());
+                        } catch (Throwable ignored) {}
+                    }
                     IN_GUARD.set(Boolean.TRUE);
                     try {
                         iv.setImageDrawable(d);
@@ -1092,6 +1158,85 @@ final class SignalStyler {
             sink.log(Log.INFO, TAG, "hooked ImageView.setImageDrawable (wifi glyph guard v18.4)");
         } catch (Throwable t) {
             sink.log(Log.WARN, TAG, "wifi drawable guard skip: " + t);
+        }
+    }
+
+    /**
+     * vivo 的 WifiViewBinder 装图标用的是 <b>setImageResource(int)</b>
+     * （WifiViewBinder$bind$updateTask$1: this.$iconView.setImageResource(icon)），
+     * 而 ImageView.setImageResource 走内部 updateDrawable()，<b>不会</b>经过
+     * setImageDrawable → 上面那条 guard 一次都触发不了（lspd 无 wifi tree 日志，
+     * 画面跟着主题包 PNG 走）。所以补这条。
+     *
+     * 原生先 setImageResource 再 setImageLevel(level)（等级走我们 drawable 的
+     * onLevelChange，已支持）；这里直接把图标换成矢量扇形，等级从资源 id 推：
+     * vivo_wifi_signal_0..3 → 0..3。
+     */
+    private static void installWifiResourceGuard(XposedInterface xposed, LogSink sink) {
+        try {
+            Method m2 = ImageView.class.getDeclaredMethod("setImageResource", int.class);
+            xposed.hook(m2).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object self = chain.getThisObject();
+                    Object arg = chain.getArg(0);
+                    if (!(self instanceof ImageView) || Safety.tripped()
+                            || Boolean.TRUE.equals(IN_GUARD.get())
+                            || StatusBarInsets.islandActive) {
+                        return chain.proceed();
+                    }
+                    final ImageView iv = (ImageView) self;
+                    if (!isWifiSignalIcon(iv)) return chain.proceed();
+                    unclipWifiIcon(iv);
+                    Drawable existing = iv.getDrawable();
+                    StackedBarsDrawable d;
+                    if (existing instanceof StackedBarsDrawable
+                            && ((StackedBarsDrawable) existing).isWifiOnly()) {
+                        d = (StackedBarsDrawable) existing;
+                    } else {
+                        d = StackedBarsDrawable.wifiOnly();
+                    }
+                    d.setColor(StatusBarColor.resolve(iv));
+                    d.setAlpha(255);
+                    d.setWifiLevel(wifiLevelOfRes(iv, arg));
+                    WIFI_OWNED.put(iv, "WIFI");
+                    if (WIFI_TREE_DBG.getAndIncrement() < 3) {
+                        try {
+                            int id = iv.getId();
+                            sink.log(Log.INFO, TAG, "wifi res: id="
+                                    + (id == View.NO_ID ? "none" : iv.getResources().getResourceEntryName(id))
+                                    + " res=" + arg + " lvl=" + d.getWifiLevel()
+                                    + " b=" + iv.getWidth() + "x" + iv.getHeight());
+                        } catch (Throwable ignored) {}
+                    }
+                    IN_GUARD.set(Boolean.TRUE);
+                    try {
+                        iv.setImageDrawable(d);
+                    } finally {
+                        IN_GUARD.set(Boolean.FALSE);
+                    }
+                    return null;   // 已直接装我们的扇形，不再走原链
+                }
+            });
+            sink.log(Log.INFO, TAG, "hooked ImageView.setImageResource (wifi glyph guard v18.5)");
+        } catch (Throwable t) {
+            sink.log(Log.WARN, TAG, "wifi resource guard skip: " + t);
+        }
+    }
+
+    /** vivo_wifi_signal_0..3 资源 id → 等级 0..3；其它（_empty / 未知）→ 0。 */
+    private static int wifiLevelOfRes(ImageView iv, Object arg) {
+        try {
+            if (!(arg instanceof Integer)) return 0;
+            int resId = (Integer) arg;
+            int base = iv.getResources().getIdentifier("vivo_wifi_signal_0", "drawable", "com.android.systemui");
+            if (base == 0) return 0;
+            int lvl = resId - base;
+            if (lvl < 0) lvl = 0;
+            if (lvl > 4) lvl = 4;
+            return lvl;
+        } catch (Throwable t) {
+            return 0;
         }
     }
 
@@ -1372,6 +1517,7 @@ final class SignalStyler {
                 continue;
             }
             StackedBarsDrawable d = StackedBarsDrawable.wifiOnly();
+            if (cur != null) d.setWifiLevel(cur.getLevel());
             d.setColor(StatusBarColor.resolve(icon));
             // ⚠ 2026-11-10 v18.5：包 IN_GUARD —— 否则这次 setImageDrawable
             // 会被 drawable guard 当成「vivo 原生图」再劫持替换成新扇形，

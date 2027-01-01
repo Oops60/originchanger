@@ -6,31 +6,28 @@ import android.graphics.Path;
 import android.graphics.RectF;
 
 /**
- * 状态栏 Wi-Fi 图标 —— 用户给定的 iOS 风格参考图（161×152 截图，图标墨迹 96×72）的矢量复刻。
+ * 状态栏 Wi-Fi 图标 —— 按用户给的参考图（port-square-dark.png，黑底白图，墨迹 937x686）
+ * 逐像素拟合出来的矢量复刻。
  *
  * 结构（本类只画这个扇形，左侧蜂窝信号条由 StackedBarsDrawable 负责）：
  *   ├─ 两条**同心粗弧**，圆心在底部，向上拱成彩虹 ∩，关于竖直轴对称；
- *   │   ⚠ 端帽是**圆头（ROUND）**，不是平切（BUTT）—— 参考图两端是胶囊圆头，
- *   │     旧版用 BUTT 导致"丑"，这是主因之一。
- *   └─ 底部一枚**上圆下尖**的水滴（圆穹顶朝上、尖端朝下），落在两弧共心点处。
- *      ⚠ 旧版图画反了（上尖下圆），已按参考图逐像素改正：
- *        y=87 最宽 28px，y=101 收成 2px 尖 → 上圆下尖。
+ *   │   端帽是圆头（ROUND）—— 参考图弧带两端就是圆头收尾。
+ *   └─ 底部一枚**上圆下尖**的水滴（圆穹顶朝上、尖端朝下）。
  *
- * 实测几何（参考图裁到墨迹 96×72，最小二乘拟合 + 边缘法；共心点 (84.5,101)）：
- *   外弧带：中心半径 64.5、带宽 14.0、绕顶部扫掠 ≈78°（231°→309°，过 270° 顶）
- *   内弧带：中心半径 38.5、带宽 14.0、绕顶部扫掠 ≈70°（235°→305°，过 270° 顶）
- *   水滴点：水平中心 x=84.5，圆穹顶 y=81→87（半高≈6）、赤道半宽≈13.5、
- *           下方尖端 y≈101（上圆下尖）。
- *   （离线 IoU 对参考掩膜 0.885，两弧各 0.895；剩余差异是 JPEG 边缘 ~1px 阈值差。）
+ * 实测几何（参考图墨迹盒 937x686，最小二乘圆拟合，共心点 (470,628)）：
+ *   外弧带：外缘 R=629.9、内缘 R=506.8 → 中心半径 568.4、带宽 123.1；
+ *           端帽中心落在 ±46°（总扫掠 92°），圆头半径 = 带宽/2 = 61.5。
+ *   内弧带：外缘 R=380.4、内缘 R=263.7 → 中心半径 322.0、带宽 116.7；总扫掠 ≈87°。
+ *   水滴点：赤道半宽 134、穹顶半高 69、赤道 y=568、尖端 y=685（上圆下尖）。
+ *   （离线 IoU 对参考掩膜 0.945；拟合前旧几何只有 0.77。）
  *
- * 本文件设计盒仍是 76×58（与 StackedBarsDrawable 的布局算术绑定，不能随便改 W/H），
- * 所以上面所有几何都乘 76/96≈0.7917 换算到设计盒坐标（见各常量注释）。
+ * 本文件设计盒是 76x58（与 StackedBarsDrawable 的布局算术绑定，不能改），
+ * 参考图坐标乘 k=76/937 换算进设计盒，并在竖直方向居中（偏移 (58-686k)/2）。
  *
- * 复刻手法：每条弧用 drawArc + 粗 STROKE（带宽=弧带厚度）+ **ROUND 端帽**；
+ * 复刻手法：每条弧用 drawArc + 粗 STROKE（带宽=弧带厚度）+ ROUND 端帽；
  *   水滴用「上半椭圆穹顶 + 两侧二次曲线收拢到下方尖端」的 Path 填充。
- *   所有元素共心，几何参数化 = 位置/大小一个常数调。
  *
- * ⚠ 为什么不用位图：能直接吃系统 tint（与信号条同色，不反色失败），
+ * ⚠ 为什么不用位图：能直接吃系统 tint（与信号条同色，深浅色自动反色），
  *   且参数化几何 = 形状/大小一个常数调。
  */
 final class WifiGlyph {
@@ -49,37 +46,37 @@ final class WifiGlyph {
      * 又额外乘 canvas.scale(SCALE)，两者精确抵消 —— 改 SCALE 渲染尺寸纹丝不动。
      * 现在 fit 用未缩放的 INK_W/INK_H，SCALE 只经 canvas.scale 作一次，确定性生效。
      */
-    static final float SCALE = 0.87f;
+    static final float SCALE = 0.90f;   // 2026-12-31 用户要求再大一点：墨迹 = 76*0.90 = 68.4px（高 50），接近 iOS 70×51
 
     /** 对外墨迹盒（4x 设计坐标） */
     static final float W = INK_W * SCALE;   // 76
     static final float H = INK_H * SCALE;   // 58
 
     /** 两弧共心点 + 水滴中心 x，在设计盒内的坐标（参考图 (84.5,101) × 76/96） */
-    private static final float CFX   = 37.6f;   // 水平居中
-    private static final float CDOTY = 56.2f;   // 弧共心 y（水滴尖端也落在这里）
+    private static final float CFX   = 38.12f;   // 水平居中
+    private static final float CDOTY = 52.12f;   // 弧共心 y（水滴尖端也落在这里）
 
     /** 外弧（粗弧带，ROUND 端帽） */
-    private static final float RO         = 51.1f;  // 中心半径（参考 64.5）
-    private static final float TO         = 11.1f;  // 带宽（参考 14.0）
-    private static final float AOUT_START = 231f;   // 270-39，过 270°(顶) 对称
-    private static final float AOUT_SWEEP = 78f;    // 参考扫掠 ≈78°
+    private static final float RO         = 46.10f;  // 中心半径（参考 64.5）
+    private static final float TO         = 9.82f;  // 带宽（参考 14.0）
+    private static final float AOUT_START = 224.5f;   // 270-39，过 270°(顶) 对称
+    private static final float AOUT_SWEEP = 91f;    // 参考扫掠 ≈78°
 
     /** 内弧（粗弧带，ROUND 端帽，嵌套在外弧内、更靠近水滴） */
-    private static final float RI         = 30.5f;  // 中心半径（参考 38.5）
-    private static final float TI         = 11.1f;  // 带宽（参考 14.0）
-    private static final float AIN_START  = 235f;   // 270-35，过 270°(顶) 对称
-    private static final float AIN_SWEEP  = 70f;    // 参考扫掠 ≈70°
+    private static final float RI         = 26.12f;  // 中心半径（参考 38.5）
+    private static final float TI         = 10.11f;  // 带宽（参考 14.0）
+    private static final float AIN_START  = 226.5f;   // 270-35，过 270°(顶) 对称
+    private static final float AIN_SWEEP  = 87f;    // 参考扫掠 ≈70°
 
     /* ---- 水滴（圆穹顶朝上、尖端朝下，落在两弧共心点）---- */
     /** 赤道（最宽处）半宽（参考 13.5） */
-    private static final float DOT_RX = 10.7f;
+    private static final float DOT_RX = 10.87f;
     /** 顶部圆穹顶半高（赤道到穹顶顶，参考 6.0） */
-    private static final float DOT_RY = 4.75f;
+    private static final float DOT_RY = 6.78f;
     /** 赤道（最宽处）y，设计盒内（在弧共心点上方） */
-    private static final float DOT_WIDEST_Y = 45.1f;
+    private static final float DOT_WIDEST_Y = 47.25f;
     /** 下方尖端 y，设计盒内（比赤道低 = 尖朝下） */
-    private static final float DOT_TIP_Y = 56.2f;
+    private static final float DOT_TIP_Y = 56.74f;
 
     private final RectF oval = new RectF();
     private final Path dotPath = new Path();

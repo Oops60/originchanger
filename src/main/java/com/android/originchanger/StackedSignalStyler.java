@@ -219,6 +219,30 @@ final class StackedSignalStyler {
         }
 
         iv.setImageDrawable(d);
+        shiftLeft(iv);
+    }
+
+    /**
+     * 信号↔右侧图标（Wi-Fi/5G）间距对齐：把 row 的 ImageView 整体左移 11px。
+     *
+     * ⚠ 不要在 drawable 里平移：ImageView 会把画布裁到自己的 bounds，最左那根条会被切掉
+     *   （实测 2026-12-31：drawable 内 -11px 后第一条只剩 2px 宽）。
+     *   平移 View 本身再解掉父链 clipChildren/clipToPadding，整块信号左移、条完整。
+     */
+    private static final float BARS_SHIFT_PX = -20.0f;   // 2026-12-31：信号右缘 1083 → 两侧空白都 30（wifi 1113–1181）
+
+    private static void shiftLeft(ImageView iv) {
+        try {
+            if (iv.getTranslationX() != BARS_SHIFT_PX) iv.setTranslationX(BARS_SHIFT_PX);
+            Object p = iv.getParent();
+            for (int i = 0; i < 5 && p instanceof ViewGroup; i++) {
+                ViewGroup g = (ViewGroup) p;
+                if (g.getClipChildren()) g.setClipChildren(false);
+                if (g.getClipToPadding()) g.setClipToPadding(false);
+                p = g.getParent();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 从系统刚设进来的 drawable 采一个真实颜色（主题深/浅色） */
@@ -257,6 +281,9 @@ final class StackedSignalStyler {
         int color = Color.WHITE;
         float density;
         String label;
+        /** 系统经 ImageView.applyImageTint → setTintList 灌进来的颜色（反色的唯一真值） */
+        private android.content.res.ColorStateList tintList;
+        private int tintColor = 0;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
 
@@ -264,6 +291,55 @@ final class StackedSignalStyler {
             this.mode = mode;
             this.level = level;
             this.density = density;
+        }
+
+        int getColor() {
+            return tintColor != 0 ? tintColor : color;
+        }
+
+        @Override
+        public void setTintList(android.content.res.ColorStateList tint) {
+            this.tintList = tint;
+            applyTintState();
+        }
+
+        @Override
+        public void setTint(int c) {
+            if (Color.alpha(c) == 0) return;
+            if (tintColor == c) return;
+            tintColor = c;
+            invalidateSelf();
+        }
+
+        @Override
+        public boolean isStateful() {
+            return (tintList != null && tintList.isStateful()) || super.isStateful();
+        }
+
+        @Override
+        protected boolean onStateChange(int[] state) {
+            applyTintState();
+            return true;
+        }
+
+        private void applyTintState() {
+            if (tintList == null) {
+                if (tintColor != 0) {
+                    tintColor = 0;
+                    invalidateSelf();
+                }
+                return;
+            }
+            int c;
+            try {
+                c = tintList.getColorForState(getState(), 0);
+            } catch (Throwable t) {
+                return;
+            }
+            if (Color.alpha(c) == 0) c = 0;
+            if (tintColor == c) return;
+            tintColor = c;
+            invalidateSelf();
         }
 
         float labelWidthDp() {
@@ -310,7 +386,7 @@ final class StackedSignalStyler {
                 SignalLabelPaths.Glyph g = SignalLabelPaths.MAP.get(lab);
                 if (g != null) {
                     Path[] ps = pathsFor(lab);
-                    paint.setColor(color);
+                    paint.setColor(getColor());
                     paint.setAlpha(255);
                     canvas.save();
                     canvas.translate(ox, oy);
@@ -320,13 +396,15 @@ final class StackedSignalStyler {
                 }
             }
             // 信号条画在标签右侧：barsOx
+            // 2026-12-31 间距对齐 iOS 参考：信号↔wifi/5G 间距要≈wifi/5G↔电池，
+            // 右侧 wifi/5G 槽位由系统摆位（模块接管失败），只能把信号条整体左移。
             float barsOx = ox + labelOffsetDp() * k;
 
             // 旧设计「四个感叹号」：上排 4 根递增圆头竖条，双卡下排 4 个等大圆点（只表亮/暗）
             if (mode == MODE_BOTTOM) {
                 for (int i = 0; i < 4; i++) {
                     float x = X0_DP + i * PITCH_DP;
-                    paint.setColor(color);
+                    paint.setColor(getColor());
                     paint.setAlpha(i < level ? 255 : Math.round(255 * INACTIVE_ALPHA));
                     rect.set(barsOx + x * k, oy + DOT_TOP_DP * k,
                             barsOx + (x + DOT_DP) * k, oy + (DOT_TOP_DP + DOT_DP) * k);
@@ -338,7 +416,7 @@ final class StackedSignalStyler {
             for (int i = 0; i < 4; i++) {
                 float h = (mode == MODE_SINGLE) ? SINGLE_H_DP[i] : BAR_H_DP[i];
                 float x = X0_DP + i * PITCH_DP;
-                paint.setColor(color);
+                paint.setColor(getColor());
                 paint.setAlpha(i < level ? 255 : Math.round(255 * INACTIVE_ALPHA));
                 rect.set(barsOx + x * k, oy + (baseY - h) * k,
                         barsOx + (x + BAR_W_DP) * k, oy + baseY * k);

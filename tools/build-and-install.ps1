@@ -1,6 +1,7 @@
 param(
     [string]$DeviceId = "",
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$NoRestart
 )
 
 # ============================================================
@@ -162,18 +163,48 @@ Write-Host "  sfcompose entries: $sfc"
 $z.Dispose()
 
 if (-not $DeviceId) {
+    # 手机可能只连着无线 adb（USB 掉线时只剩无线条目）：USB 优先，其次任何非 Redmi 的 device
     $lines = adb devices | Select-String "device$"
     $usb = $lines | Where-Object { $_ -notmatch ":\d+" -and $_ -notmatch "192.168.5.245" }
-    if ($usb) { $DeviceId = ($usb | Select-Object -First 1).ToString().Split("`t")[0] }
+    $any = $lines | Where-Object { $_ -notmatch "192.168.5.245" }
+    $pick = if ($usb) { $usb } elseif ($any) { $any } else { $null }
+    if ($pick) { $DeviceId = ($pick | Select-Object -First 1).ToString().Split("`t")[0] }
 }
 if ($DeviceId) {
     Write-Host "=== 6) silent install on $DeviceId ==="
     & $PY -c "print('')" | Out-Null
     $uid = (adb -s $DeviceId shell "sh /data/local/tmp/ksu-root.sh 'id'" 2>&1 | Out-String).Trim()
+    $rootPrefix = "sh /data/local/tmp/ksu-root.sh"
+    if ($uid -notmatch "uid=0") {
+        # ksu-root.sh 现在会返回 Killed；su -c 仍可用
+        $uid = (adb -s $DeviceId shell "su -c 'id'" 2>&1 | Out-String).Trim()
+        $rootPrefix = $null
+    }
     if ($uid -match "uid=0") {
         adb -s $DeviceId push $outApk /data/local/tmp/originchanger.apk 2>&1 | Select-Object -Last 1
-        $r = (adb -s $DeviceId shell "sh /data/local/tmp/ksu-root.sh 'pm install -r /data/local/tmp/originchanger.apk'" 2>&1 | Out-String).Trim()
+        if ($rootPrefix) {
+            $r = (adb -s $DeviceId shell "$rootPrefix 'pm install -r /data/local/tmp/originchanger.apk'" 2>&1 | Out-String).Trim()
+        } else {
+            $r = (adb -s $DeviceId shell "su -c 'pm install -r /data/local/tmp/originchanger.apk'" 2>&1 | Out-String).Trim()
+        }
         Write-Host $r
+        if ($r -match "Success") {
+            # pm install 换了 apk 路径，LSPosed DB 不跟随 → 不同步就加载旧 dex（静默不生效）
+            if ($rootPrefix) {
+                adb -s $DeviceId shell "$rootPrefix 'sh /data/local/tmp/oc_sync2.sh'" 2>&1 | Select-Object -Last 2
+            } else {
+                adb -s $DeviceId shell "su -c 'sh /data/local/tmp/oc_sync2.sh'" 2>&1 | Select-Object -Last 2
+            }
+            $dbPath = (adb -s $DeviceId shell "su -c 'sh /data/local/tmp/sync_db.sh'" 2>&1 | Out-String).Trim()
+            Write-Host "lspd db apk_path: $dbPath"
+            if (-not $NoRestart) {
+                # 用户规则：装完立即重启 SystemUI（am force-stop 对 SystemUI 是 no-op，用 am crash）
+                adb -s $DeviceId shell "su -c 'am crash com.android.systemui'" 2>&1 | Out-Null
+                Start-Sleep -Seconds 22
+                $pid2 = (adb -s $DeviceId shell "ps -A -o PID,ETIME,NAME | grep com.android.systemui" 2>&1 | Out-String).Trim()
+                Write-Host "systemui: $pid2"
+            }
+        }
     } else {
         Write-Host "root unavailable, skipping install: $uid"
     }

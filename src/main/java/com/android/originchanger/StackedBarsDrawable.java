@@ -167,7 +167,7 @@ public class StackedBarsDrawable extends Drawable {
      * 裁剪盒留了 ±10/14 余量，左移 8px 不会被切。
      * 现场微调写 /data/local/tmp/bh_wifi_dx。
      */
-    static final float WIFI_DX = -8f;
+    static final float WIFI_DX = -6.7f;  // 2026-12-31：信号条再左移 7px 后，wifi 1113–1181，两侧空白各 30px（对齐 iOS 30/32）
     static final float WIFI_DY = 0f;
 
     /**
@@ -227,6 +227,8 @@ public class StackedBarsDrawable extends Drawable {
 
     private static volatile long sGrayReadAt = 0L;
     private static volatile float sGray = -1f;   // -1 = 未覆盖
+    private static final java.util.concurrent.atomic.AtomicInteger WIFI_DBG =
+            new java.util.concurrent.atomic.AtomicInteger(0);
 
     /** 运行时灰值覆盖（每 2s 复查），无文件 / 内容非法则回退 WIFI_GRAY_ALPHA。 */
     private static float grayAlpha() {
@@ -276,6 +278,22 @@ public class StackedBarsDrawable extends Drawable {
             if (now - readAt > 2000L) {
                 readAt = now;
                 overridden = false;
+                try {
+                    // 首选系统属性 debug.oc.<name>（root setprop，SystemUI 可读；/data/local/tmp 在 SELinux 下读不到）
+                    String nm = path.substring(path.lastIndexOf('/') + 1);
+                    if (nm.startsWith("bh_")) nm = nm.substring(3);
+                    String prop = (String) Class.forName("android.os.SystemProperties")
+                            .getMethod("get", String.class, String.class)
+                            .invoke(null, "debug.oc." + nm, "");
+                    if (prop != null && !prop.isEmpty()) {
+                        float v = Float.parseFloat(prop.trim());
+                        val = v < min ? min : (v > max ? max : v);
+                        overridden = true;
+                        return val;
+                    }
+                } catch (Throwable ignored) {
+                    // 回退文件
+                }
                 try {
                     java.io.File f = new java.io.File(path);
                     if (f.exists() && f.length() > 0) {
@@ -339,6 +357,15 @@ public class StackedBarsDrawable extends Drawable {
         if (now - sDebugLevelReadAt > 2000L) {
             sDebugLevelReadAt = now;
             try {
+                // 首选系统属性（root setprop，SystemUI 一定能读；/data/local/tmp 文件在 SELinux 下读不到）
+                String prop = (String) Class.forName("android.os.SystemProperties")
+                        .getMethod("get", String.class, String.class)
+                        .invoke(null, "debug.oc.wifi_level", "");
+                if (!prop.isEmpty()) {
+                    int pv = Integer.parseInt(prop.trim());
+                    sDebugLevel = pv < 0 ? 0 : (pv > 4 ? 4 : pv);
+                    return sDebugLevel;
+                }
                 java.io.File f = new java.io.File("/data/local/tmp/bh_wifi_level");
                 if (f.exists() && f.length() > 0) {
                     byte[] b = new byte[(int) Math.min(8L, f.length())];
@@ -546,6 +573,21 @@ public class StackedBarsDrawable extends Drawable {
         return true;
     }
 
+    /**
+     * 显式设定 Wi-Fi 等级（0..4）。装图时从旧 drawable 继承等级用。
+     * ⚠ 不能用 setLevel()：Drawable.setLevel 只在 mLevel 变化时才回调
+     * onLevelChange，而 mLevel 默认 0、wifiLevel 默认 4，setLevel(0) 会被吞掉。
+     */
+    void setWifiLevel(int level) {
+        if (!wifiOnly) return;
+        int clamped = level < 0 ? 0 : (level > 4 ? 4 : level);
+        if (this.wifiLevel == clamped) return;
+        this.wifiLevel = clamped;
+        invalidateSelf();
+    }
+
+    int getWifiLevel() { return wifiLevel; }
+
     /* ---------------- 绘制 ---------------- */
 
     @Override
@@ -628,6 +670,13 @@ public class StackedBarsDrawable extends Drawable {
         // 实际墨迹尺寸（含 SCALE），居中要按它算
         final float inkW = WifiGlyph.INK_W * WifiGlyph.SCALE * s;
         final float inkH = WifiGlyph.INK_H * WifiGlyph.SCALE * s;
+        if (WIFI_DBG.getAndIncrement() < 6) {
+            android.util.Log.i("OriginChanger", "wifiOnly b=" + b + " s=" + s + " inkW=" + inkW
+                    + " inkH=" + inkH + " dx=" + K_WIFI_DX.get()
+                    + " lvl=" + wifiLevel + " tint=#" + Integer.toHexString(tintColor)
+                    + " fb=#" + Integer.toHexString(fallbackColor)
+                    + " dlevel=" + getLevel());
+        }
         final int col = getColor();
         // 调试文件存在时用它覆盖真实 level，便于真机模拟 0..4 各档
         final int dbg = debugWifiLevel();
@@ -640,11 +689,11 @@ public class StackedBarsDrawable extends Drawable {
 
         // iOS 标准：弧线全部保留（形状恒定，不是少画弧），只有「部分弧」淡出为
         // 淡浅灰，圆点始终实色。level≥2 全实色；level=1 外弧灰；level=0 两弧皆灰。
-        float outerMul = 1f, innerMul = 1f;
-        if (level < WIFI_GRAY_BELOW) {
-            outerMul = g;
-            if (level <= 0) innerMul = g;
-        }
+        // 2027-01-01：和主题包 PNG 的 4 档对齐（o>=3 / i>=2 / d>=1），不是 3 档。
+        // level 0 三件全灰；1 只亮水滴；2 水滴+内弧；3/4 全亮。
+        final float outerMul = level >= 3 ? 1f : g;
+        final float innerMul = level >= 2 ? 1f : g;
+        final float dotMul = level >= 1 ? 1f : g;
         int a = Color.alpha(col) * viewAlpha / 255;   // 不再整枚降 alpha
         wifiPaint.setColor(col);
         wifiPaint.setAlpha(a);
@@ -659,7 +708,7 @@ public class StackedBarsDrawable extends Drawable {
         canvas.translate(b.left + (b.width() - inkW) / 2f + K_WIFI_DX.get() * s,
                 b.top + (b.height() - inkH) / 2f + WIFI_DY * s);
         canvas.scale(s, s);
-        wifiGlyph.draw(canvas, wifiPaint, 0f, 0f, outerMul, innerMul, 1f);
+        wifiGlyph.draw(canvas, wifiPaint, 0f, 0f, outerMul, innerMul, dotMul);
         canvas.restore();
     }
 
