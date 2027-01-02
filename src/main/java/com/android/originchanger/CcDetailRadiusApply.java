@@ -54,6 +54,11 @@ final class CcDetailRadiusApply {
                     Object self = chain.getThisObject();
                     View v = getView(self);
                     if (v != null) {
+                        // 自绘玻璃（CcGlass）的圆角由 CcGlass 自己下发（如音乐页 0.08*W=115px），
+                        // 不能被这里的 48dp 全局规则覆盖。
+                        if (CcGlass.radiusFor(v) != null) {
+                            return chain.proceed();
+                        }
                         int w = v.getWidth();
                         int h = v.getHeight();
                         if (w >= 1000 && h >= 1000) {

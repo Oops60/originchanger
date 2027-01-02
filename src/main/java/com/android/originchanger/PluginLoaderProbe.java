@@ -520,6 +520,7 @@ final class PluginLoaderProbe {
             try { CcFocusReturnFix.install(sXposed, cl); } catch (Throwable t) { use.log(Log.WARN, TAG, "CcFocusReturnFix failed: " + t); }
         try { CcSecondPageRadiusFix.install(sXposed, cl); } catch (Throwable t) { use.log(Log.WARN, TAG, "CcSecondPageRadiusFix failed: " + t); }
         try { CcMediaRadiusFix.install(sXposed, cl); } catch (Throwable t) { use.log(Log.WARN, TAG, "CcMediaRadiusFix failed: " + t); }
+        try { CcGlass.installMaterialRadiusHooks(sXposed, cl); } catch (Throwable t) { use.log(Log.WARN, TAG, "CcGlass material hooks failed: " + t); }
         // ⏸ 2026-12-30 停用：纯诊断探针，钩 getRadius/resizePath/setMaterialCornerRadius 三个热方法，
         //    每次调用做反射读字段并写 /data/user_de/0/com.android.systemui/originchanger/detail_radius_probe.txt
         //    （已 187KB 且跨进程重启累积）。排查半径问题时再临时打开。

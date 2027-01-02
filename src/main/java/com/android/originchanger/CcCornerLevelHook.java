@@ -87,7 +87,7 @@ final class CcCornerLevelHook {
      * 系统允许任意数值（已实测 4 / 10 / 28 / 40dp 均生效），
      * 不是只能取 4 个固定档位。
      */
-    private static final float TARGET_DP = 31f;
+    private static final float TARGET_DP = 28f;
 
     /** 是否启用全局圆角 hook。 */
     private static final boolean ENABLED = true;    // 2026-12-30 用户要求全局最大圆角(31dp)重新启用

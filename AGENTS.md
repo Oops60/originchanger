@@ -10,6 +10,39 @@
 
 ---
 
+## 🔴 零之前、视频/动画材料固定入口
+
+控制中心动画录屏、抽帧、拼图、分析脚本已经在仓库外长期保存，**不要再向用户要视频，也不要找 ffmpeg**：
+
+```text
+D:\rom\analysis\cc-animation-20270102\
+  README.md              # 已验证结论、关键时段、安全边界
+  video_index.json       # 机器可读身份与时间索引
+  videos\                # 四段原片，含 videos.sha256
+  frames\ sheets\ data\  # 已抽帧、拼图、运动数据
+  tools\analyze.py       # OpenCV + NumPy，不依赖 ffmpeg
+  tools\run.ps1          # 自动寻找项目 Python
+```
+
+每次先跑：
+
+```powershell
+pwsh -NoProfile -File D:\rom\lspbuild2\tools\video-analysis.ps1 info
+```
+
+这个仓库内启动器会转发到固定目录的 `tools\run.ps1`；两者都可从任意工作目录运行。
+
+四段身份已经人工按画面硬证据确认：
+
+- `Screenrecording_20270102_021655.mp4`：iOS 长录屏。
+- `video_20270102_021448.mp4`：iOS 短录屏（Dynamic Island 与 Apple 设置）。
+- `video_20270102_021640.mp4`：目标机长录屏。
+- `video_20270102_021520.mp4`：目标机短录屏（OriginOS 状态栏与 iQOO 桌面）。
+
+两个短录屏过去曾被低分辨率均方误差标反，**禁止只靠相似度判断设备身份**。先读 `README.md` 和 `video_index.json`，完成动画改动后也要把新发现写回这两个文件。
+
+---
+
 ## 🔴 零之一、部署铁律：只能装带界面的包（最高优先级）
 
 **违反这一条会直接让用户的设置页消失，只留下 hook 功能。**

@@ -211,7 +211,7 @@ final class CcGridTuner {
     private static final float TILE_2X1_H_DP = 138.2f;
 
     /** 磁贴宽（dp）= 1 列 */
-    private static final float TILE_1X1_W_DP = spanWidthDp(1);
+    private static final float TILE_1X1_W_DP = 62f;
 
     /**
      * 磁贴高（dp）。原生 74dp。
@@ -223,7 +223,7 @@ final class CcGridTuner {
      * 这里取 iOS 的占屏高比例：68/852 = 7.98% -> 792*0.0798 = 63.2dp。
      */
     // 参考图实测：圆格 248px(1440) = 62.1dp，与列宽 61.6dp 基本相等（近似正圆）
-    private static final float TILE_1X1_H_DP = 62.1f;
+    private static final float TILE_1X1_H_DP = 62f;
 
     /**
      * 2x2 卡宽（dp）= 2 列 + 1 间距 = 138.3dp。

@@ -125,7 +125,7 @@ final class QsTopBarStyler {
      *   → 回到 42dp 并保持不变。LiquidOS 的 55dp 不适用：它把原生 header
      *     整条 alpha=0 隐藏后自绘一套，需求的留白本来就不同。
      */
-    private static final int STATUS_SHIFT_DP = 42;
+    private static final int STATUS_SHIFT_DP = 43;
 
     private QsTopBarStyler() {}
 

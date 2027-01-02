@@ -23,14 +23,14 @@ import java.util.List;
  * 七合一控制中心页（page 2）。
  *
  * 逐行复刻自 com.haitai.hidecelltype QsToolbar.buildSeven() / sevenTile()：
- *   panelW = 0.8081761 * W
- *   gap    = 0.050583657 * panelW
+ *   panelW = 1160/1440 * W
+ *   gap    = 56/1160 * panelW
  *   half   = (panelW - gap) / 2
- *   tileH  = 216/1028 * panelW
- *   顶部留白 0.171H，底部 0.04H
+ *   tileH  = 220/1028 * panelW
+ *   顶部留白 = 17/96 * H，底部 0.04H
  *
  * 磁贴（sevenTile）：
- *   背景 0x33FFFFFF，圆角 = 方形 ? half*0.2316 : tileH/2
+ *   背景 0x33FFFFFF，圆角 = 方形 ? half*0.2029 : tileH/2
  *   图标底盘：圆，关 0x26FFFFFF；开 = 飞行 0xffff9500 / 热点·移动数据 0xff22c55e / 其余 0xff3b82f6
  *   底盘直径 px1028(rowW, 130)，方形贴 leftMargin=topMargin=44，整宽贴 leftMargin=44 + 垂直居中
  *   图标：SEVEN_B64 的 PNG（spec 0..6），蓝牙用 SystemUI 的 vd_bluetooth
@@ -55,9 +55,11 @@ final class CcSevenPage {
     private static final int COL_GREEN = 0xff22c55e;
     private static final int COL_BLUE = 0xff3b82f6;
 
-    private static final List<Tile> sTiles = new ArrayList<>();
-    private static int sLastW = -1;
-    private static int sLastH = -1;
+    /** 每个面板自己的磁贴表：第三页与长按连接区弹出的面板互不干扰。 */
+    private static final java.util.WeakHashMap<FrameLayout, List<Tile>> sPanelTiles =
+            new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<FrameLayout, int[]> sPanelLastSize =
+            new java.util.WeakHashMap<>();
     private static Context sModCtx;
 
     private CcSevenPage() {}
@@ -66,15 +68,18 @@ final class CcSevenPage {
         final FrameLayout panel = new FrameLayout(ctx);
         panel.setClickable(true);
         panel.setBackground(null);
+        sPanelTiles.put(panel, new ArrayList<Tile>());
+        sPanelLastSize.put(panel, new int[]{-1, -1});
         panel.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override
             public void onLayoutChange(View v, int l, int t, int r, int b,
                                        int ol, int ot, int or, int ob) {
                 int w = r - l, h = b - t;
                 if (w <= 0 || h <= 0) return;
-                if (panel.getChildCount() > 0 && w == sLastW && h == sLastH) return;
-                sLastW = w;
-                sLastH = h;
+                int[] last = sPanelLastSize.get(panel);
+                if (panel.getChildCount() > 0 && last != null
+                        && w == last[0] && h == last[1]) return;
+                if (last != null) { last[0] = w; last[1] = h; }
                 buildInto(panel, ctx, w, h);
             }
         });
@@ -82,52 +87,80 @@ final class CcSevenPage {
     }
 
     static void refresh(Context ctx) {
-        for (int i = 0; i < sTiles.size(); i++) refreshOne(ctx, sTiles.get(i));
+        for (List<Tile> tiles : sPanelTiles.values()) {
+            for (int i = 0; i < tiles.size(); i++) refreshOne(ctx, tiles.get(i));
+        }
+    }
+
+    /** 只刷新某一个面板（第三页面板或长按弹出的面板各自一份）。 */
+    static void refreshPanel(Context ctx, FrameLayout panel) {
+        List<Tile> tiles = sPanelTiles.get(panel);
+        if (tiles == null) return;
+        for (int i = 0; i < tiles.size(); i++) refreshOne(ctx, tiles.get(i));
     }
 
     private static void buildInto(FrameLayout panel, Context ctx, int W, int H) {
         panel.removeAllViews();
-        sTiles.clear();
+        List<Tile> tiles = sPanelTiles.get(panel);
+        if (tiles == null) {
+            tiles = new ArrayList<Tile>();
+            sPanelTiles.put(panel, tiles);
+        }
+        tiles.clear();
         modCtx(ctx);
 
-        int panelW = Math.round(0.8081761f * W);
-        int gap = Math.max(1, Math.round(panelW * 0.050583657f));
+        int panelW = Math.round((1160f / 1440f) * W);
+        int gap = Math.max(1, Math.round(panelW * (56f / 1160f)));
         int half = Math.max(1, Math.round((panelW - gap) * 0.5f));
         int rowW = half * 2 + gap;
-        int tileH = px1028(rowW, 216);
+        int tileH = px1028(rowW, 220);
         int padX = Math.max(0, (W - rowW) / 2);
 
         LinearLayout col = new LinearLayout(ctx);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setClipChildren(false);
         col.setClipToPadding(false);
-        col.setPadding(padX, Math.round(0.171f * H), padX, Math.round(H * 0.04f));
+        col.setPadding(padX, Math.round((17f / 96f) * H), padX, Math.round(H * 0.04f));
 
         // 第 1 个：整宽
-        View t0 = tile(ctx, 0, SPECS[0], false, rowW, tileH, half);
+        View t0 = tile(ctx, tiles, 0, SPECS[0], false, rowW, tileH, half);
         col.addView(t0, new LinearLayout.LayoutParams(rowW, tileH));
 
-        // 之后每行 2 个方形
-        for (int i = 1; i < SPECS.length; i += 2) {
-            LinearLayout row = new LinearLayout(ctx);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setClipChildren(false);
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(rowW, half);
-            rlp.topMargin = gap;
-            for (int j = i; j < Math.min(i + 2, SPECS.length); j++) {
-                View t = tile(ctx, j, SPECS[j], true, rowW, tileH, half);
-                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(half, half);
-                if (j != i) tlp.leftMargin = gap;
-                row.addView(t, tlp);
+        // 参考图结构：2 行方形（共 4 个），余下项目整宽排列。
+        int index = 1;
+        int squareCount = 0;
+        while (index < SPECS.length) {
+            int remaining = SPECS.length - index;
+            if (squareCount < 4 && remaining >= 2 && (remaining > 2 || squareCount == 0)) {
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setClipChildren(false);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(rowW, half);
+                rlp.topMargin = gap;
+                for (int j = 0; j < 2; j++) {
+                    int tileIndex = index + j;
+                    View t = tile(ctx, tiles, tileIndex, SPECS[tileIndex], true, rowW, tileH, half);
+                    LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(half, half);
+                    if (j == 1) tlp.leftMargin = gap;
+                    row.addView(t, tlp);
+                }
+                col.addView(row, rlp);
+                index += 2;
+                squareCount += 2;
+            } else {
+                LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(rowW, tileH);
+                flp.topMargin = gap;
+                col.addView(tile(ctx, tiles, index, SPECS[index], false, rowW, tileH, half), flp);
+                index++;
             }
-            col.addView(row, rlp);
         }
 
         panel.addView(col, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
     }
 
-    private static View tile(final Context ctx, final int index, final int spec,
+    private static View tile(final Context ctx, final List<Tile> tiles,
+                             final int index, final int spec,
                              final boolean square, final int rowW, final int tileH, final int half) {
         final Tile t = new Tile();
         t.index = index;
@@ -137,7 +170,9 @@ final class CcSevenPage {
 
         final FrameLayout card = new FrameLayout(ctx);
         card.setClickable(true);
-        float radius = square ? half * 0.2316f : tileH / 2f;
+        // 长条卡用胶囊形 tileH/2（≈124px），这是 iOS 控制中心长条控件的观感；
+        // 方形卡保持 0.2029*half（≈112px），与音乐页 0.08*W（115px）接近。
+        float radius = square ? half * 0.2029f : tileH / 2f;
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.RECTANGLE);
         bg.setColor(0x33FFFFFF);
@@ -245,7 +280,7 @@ final class CcSevenPage {
             }
         });
 
-        sTiles.add(t);
+        tiles.add(t);
         refreshOne(ctx, t);
         return card;
     }
